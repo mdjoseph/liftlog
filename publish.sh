@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
-# Builds a signed release and offers it to the phone's updater.
+# Builds a signed release and publishes it as a GitHub Release, where the app's updater finds it.
 #   ./publish.sh "What's new in this version"
 # Bump versionCode in app/build.gradle.kts first: the phone only takes a higher one.
+# Commit and push first, so the release tag points at the code it was built from.
+# The APK is signed here; the signing key never leaves this machine.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
+REPO=mdjoseph/liftlog
+
+git fetch -q origin main
+if [[ -n "$(git status --porcelain)" || "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+    echo "Commit and push your changes first, so the release matches the code on GitHub." >&2
+    exit 1
+fi
 export JAVA_HOME="$HOME/.local/jdk17" PATH="$HOME/.local/jdk17/bin:$PATH"
 
 ./gradlew assembleRelease --console=plain -q
@@ -29,5 +38,18 @@ open("dist/index.html", "w").write(f"""<!DOCTYPE html><html><head><meta name="vi
 <body><h1>LiftLog {name}</h1><a href="LiftLog-{code}.apk" download>Download LiftLog.apk</a><p>Then tap the download notification and choose Install.</p></body></html>""")
 PY
 mv dist/latest.json.tmp dist/latest.json
+
+# The release's own latest.json gives the full download address, so the app never mixes up versions.
+REL=$(mktemp -d)
+python3 - "$NAME" "$CODE" "$REPO" dist/latest.json "$REL/latest.json" <<'PY'
+import json, sys
+name, code, repo, src, dst = sys.argv[1:]
+d = json.load(open(src))
+d["apk"] = f"https://github.com/{repo}/releases/download/v{name}/LiftLog-{code}.apk"
+json.dump(d, open(dst, "w"), indent=1)
+PY
+gh release create "v$NAME" "dist/LiftLog-$CODE.apk" "$REL/latest.json" --repo "$REPO" \
+    --target "$(git rev-parse HEAD)" --title "LiftLog $NAME" --notes "${1:-LiftLog $NAME}" >/dev/null
+rm -rf "$REL"
 ls -1t dist/LiftLog-*.apk | tail -n +4 | xargs -r rm --
-echo "Published LiftLog $NAME ($CODE)"
+echo "Published LiftLog $NAME ($CODE): https://github.com/$REPO/releases/tag/v$NAME"

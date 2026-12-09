@@ -547,7 +547,7 @@ fun SettingsScreen(store: Store) {
             ) { Text(Updater.busy ?: "Check for updates") }
             Updater.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             Hint(
-                "New versions come from your PC over Tailscale. They download when you open the app and " +
+                "New versions come from GitHub, over Wi-Fi or mobile data. They download when you open the app and " +
                     "install when you leave it, never during a workout."
             )
         }

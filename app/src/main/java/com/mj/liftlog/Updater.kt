@@ -25,13 +25,14 @@ import java.security.MessageDigest
 import kotlin.concurrent.thread
 
 /**
- * Self-updates from the build PC over Tailscale. On launch the app fetches latest.json; if there's
+ * Self-updates from the project's GitHub Releases. On launch the app fetches latest.json; if there's
  * a newer build it downloads and checks it, then installs when the app is left (never mid-workout)
  * or straight away from the banner. Android only accepts the update if it's signed with the same
  * key as the installed app.
  */
 object Updater {
-    private const val SERVER = "http://100.116.162.55:8780/"
+    /** Always the newest release's copy; its "apk" field is the full download address of that build. */
+    private const val LATEST = "https://github.com/mdjoseph/liftlog/releases/latest/download/latest.json"
     private const val CHECK_EVERY_MS = 15 * 60 * 1000L
 
     data class Info(val versionCode: Long, val versionName: String, val apk: String, val sha256: String, val notes: String)
@@ -78,7 +79,7 @@ object Updater {
         check(ctx, userAsked = false)
     }
 
-    /** Looks for a newer build on the PC and downloads it, ready to install. */
+    /** Looks for a newer build on GitHub and downloads it, ready to install. */
     fun check(ctx: Context, userAsked: Boolean) {
         if (busy != null) return
         val app = ctx.applicationContext
@@ -87,7 +88,7 @@ object Updater {
         message = null
         thread(name = "update-check") {
             try {
-                val json = JSONObject(String(fetch(SERVER + "latest.json"), Charsets.UTF_8))
+                val json = JSONObject(String(fetch(LATEST), Charsets.UTF_8))
                 val info = Info(
                     json.getLong("versionCode"),
                     json.getString("versionName"),
@@ -112,7 +113,7 @@ object Updater {
                 if (!(f.exists() && sha256(f) == info.sha256)) {
                     f.parentFile?.mkdirs()
                     val part = File(f.path + ".part")
-                    part.writeBytes(fetch(SERVER + Uri.encode(info.apk)))
+                    part.writeBytes(fetch(URL(URL(LATEST), info.apk).toString()))
                     if (sha256(part) != info.sha256) {
                         part.delete()
                         throw IllegalStateException("The download was damaged. Try again.")
@@ -128,7 +129,7 @@ object Updater {
                     busy = null
                     if (userAsked) {
                         message = if (e is IOException) {
-                            "Couldn't reach the update server. Check that Tailscale is on and the PC is awake."
+                            "Couldn't reach GitHub to check for updates. Check your connection and try again."
                         } else {
                             e.message ?: "The update check failed."
                         }
@@ -207,7 +208,8 @@ object Updater {
 
     private fun fetch(url: String): ByteArray {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 5_000
+        c.connectTimeout = 10_000
+        c.instanceFollowRedirects = true
         c.readTimeout = 20_000
         c.useCaches = false
         try {

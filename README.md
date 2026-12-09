@@ -12,7 +12,7 @@ A powerlifting training log and coach for Android, built with Kotlin, Jetpack Co
 - **Optional AI summary**: written by Gemini Nano on the phone itself through ML Kit GenAI. Nothing leaves the device.
 - **Exercise swaps**: similar exercises for each one in the plan, filtered by the equipment you have.
 - **Tools**: rest timer, plate calculator (bar and plate-loaded machines), and CSV export.
-- **Self-updating**: checks a small update server (`tools/update_server.py`, fed by `publish.sh`).
+- **Self-updating**: checks this repo's latest GitHub Release. `publish.sh` builds and signs the APK locally, then uploads it.
 
 ## Build
 
@@ -22,4 +22,6 @@ You need JDK 17 and the Android SDK (platform 35). Then run:
 ./gradlew testReleaseUnitTest assembleRelease
 ```
 
-Release signing reads `keystore/keystore.properties` and `keystore/liftlog.jks`. Neither is in the repo.
+Release signing reads `keystore/keystore.properties` and `keystore/liftlog.jks`. Neither is in the repo, so other machines can only build an unsigned debug APK (`./gradlew assembleDebug`), and GitHub Actions does the same on every push to check that the tests pass and the app builds.
+
+Releases: [github.com/mdjoseph/liftlog/releases](https://github.com/mdjoseph/liftlog/releases).
