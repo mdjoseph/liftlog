@@ -490,16 +490,19 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
     fun shown(v: Double) = if (v == 0.0 && kind == Kind.BODYWEIGHT) "" else Calc.fmt(v)
     val logged = sets.lastOrNull()
     val prior = last?.sets?.firstOrNull { !it.warmup }
+    // The next set, adjusted from the effort of the last working set logged here.
+    val next = remember(sets, target, unit, Prefs.useRir, deload) { Calc.nextSet(target, sets, kind, unit, Prefs.useRir, deload) }
     var weight by remember(entry.id) {
         mutableStateOf(
-            logged?.let { shown(Calc.convert(it.weight, it.unit, unit)) }
+            next?.weight?.let(::shown)
+                ?: logged?.let { shown(Calc.convert(it.weight, it.unit, unit)) }
                 ?: suggestion?.weight?.let(::shown)
                 ?: prior?.takeIf { suggestion == null }?.let { shown(Calc.convert(it.weight, it.unit, unit)) }
                 ?: ""
         )
     }
     var reps by remember(entry.id) {
-        mutableStateOf((logged?.reps ?: suggestion?.reps ?: prior?.reps)?.toString() ?: "")
+        mutableStateOf((next?.reps ?: logged?.reps ?: suggestion?.reps ?: prior?.reps)?.toString() ?: "")
     }
     var rpe by remember(entry.id) { mutableStateOf<Double?>(null) }
     var warmup by remember(entry.id) { mutableStateOf(false) }
@@ -569,6 +572,7 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                 ) { editing = s }
             }
 
+            if (next != null) NextSetBox(next, unit)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumberField(
                     weight, { weight = it }, weightLabel(kind), Calc.increment(kind, unit), decimal = true,
@@ -621,9 +625,11 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                             if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
                         )
                         focus.clearFocus()
-                        // Fresh inputs for the next set: the coach's numbers (or these again), no RPE, not a warm-up, no note.
-                        weight = suggestion?.weight?.let(::shown) ?: shown(w)
-                        reps = (suggestion?.reps ?: r).toString()
+                        // Fresh inputs for the next set: adjusted from this set's effort (before the first
+                        // working set, the coach's numbers), no RPE, not a warm-up, no note.
+                        val nx = Calc.nextSet(target, db.sets(entry.id), kind, unit, Prefs.useRir, deload)
+                        weight = (nx?.weight ?: suggestion?.weight)?.let(::shown) ?: shown(w)
+                        reps = (nx?.reps ?: suggestion?.reps ?: r).toString()
                         rpe = null
                         warmup = false
                         setNote = ""
@@ -708,6 +714,27 @@ fun weightLabel(kind: Kind) = when (kind) {
     Kind.PLATES_TWO, Kind.PLATES_ONE -> "Plates"
     Kind.BODYWEIGHT -> "Added"
     else -> "Weight"
+}
+
+/** What to load for the next set, and why, from the effort of the last one. */
+@Composable
+private fun NextSetBox(s: Suggestion, unit: String) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            "Next set: ${if (s.weight == null || s.weight == 0.0) "BW" else Calc.fmt(s.weight) + " $unit"} × ${s.reps}",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(s.why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** Today's prescription and the coach's call for this exercise. */

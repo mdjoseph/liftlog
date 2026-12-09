@@ -147,6 +147,66 @@ object Calc {
         }
     }
 
+    /**
+     * The next set, judged from the last working set logged in this session. Keeps the reps
+     * (pulled into the plan's range) and moves the weight so the next set lands on the target
+     * effort, using the same e1RM maths as the PR tracker: a heavy single turns into a back-off
+     * weight, a set that ran easy gets a bump, one that ran hard gets a drop. Within half an RPE
+     * of target, it's the same again. Null when there's no working set yet.
+     */
+    fun nextSet(t: Target?, done: List<LiftSet>, kind: Kind, unit: String, useRir: Boolean, deload: Boolean = false): Suggestion? {
+        val work = done.filter { !it.warmup && it.reps > 0 }
+        val s = work.lastOrNull() ?: return null
+        val n = work.size
+        val w = convert(s.weight, s.unit, unit)
+        fun eff(rpe: Double) = if (useRir) "${fmt(10 - rpe)} RIR" else "@${fmt(rpe)}"
+        fun load(v: Double) = if (v == 0.0) "BW" else fmt(v)
+        val did = "Set $n: ${load(w)}×${s.reps}" + (s.rpe?.let { " ${eff(it)}" } ?: "")
+        val goalReps = t?.let { s.reps.coerceIn(it.repMin, it.repMax) } ?: s.reps
+        if (t != null && n >= t.sets) {
+            return Suggestion(w, goalReps, "All ${t.sets} sets done. Repeat this if you want an extra set.")
+        }
+        val rpe = s.rpe
+        if (rpe == null) return Suggestion(w, goalReps, "$did. Log the effort and the next set adjusts to it.")
+        if (t?.rir == null) return Suggestion(w, s.reps, "$did. Same again.")
+        val targetRpe = 10 - t.rir
+        val diff = rpe - targetRpe
+        val onTarget = kotlin.math.abs(diff) <= 0.5
+        val inRange = s.reps in t.repMin..t.repMax
+        if (onTarget && inRange) return Suggestion(w, s.reps, "$did, right on your ${eff(targetRpe)} target. Same again.")
+        if (deload && diff < 0 && inRange) return Suggestion(w, s.reps, "$did. Deload week: stay here even if it moves fast.")
+        val easier = if (diff < 0) "easier than" else "harder than"
+        val vsTarget = if (onTarget) "on target" else "$easier your ${eff(targetRpe)} target"
+
+        // Bodyweight with nothing added: move the reps, not the load.
+        if (w <= 0.0) {
+            val reps = (s.reps - kotlin.math.round(diff).toInt()).coerceIn(1, maxOf(t.repMax, 1))
+            val more = if (diff < 0 && s.reps >= t.repMax) " Add a little weight to keep it in range." else ""
+            return Suggestion(0.0, reps, "$did, $vsTarget. Aim for $reps.$more")
+        }
+
+        val inc = increment(kind, unit)
+        val e1 = e1rm(w, s.reps, rpe)
+        val toFailure = goalReps + (10 - targetRpe)
+        val exact = if (toFailure <= 1.0) e1 else e1 / (1 + toFailure / 30.0)
+        var next = roundTo(exact.coerceIn(w * 0.85, w * 1.10), inc)
+        if (deload) next = minOf(next, w)
+        when {
+            next > w && diff > 0 -> next = w // never add weight after a set that ran hard
+            next < w && diff < 0 && goalReps <= s.reps -> next = w
+            next == w && !onTarget && diff < 0 && goalReps == s.reps && !deload -> next = w + inc
+            next == w && !onTarget && diff > 0 && goalReps == s.reps -> next = if (w - inc > 0) w - inc else w
+        }
+        val reps = if (next == w && !onTarget && diff > 0 && w - inc <= 0) (s.reps - 1).coerceAtLeast(1) else goalReps
+        val change = when {
+            next > w -> "Add ${fmt(next - w)} $unit"
+            next < w -> "Drop to ${fmt(next)}"
+            else -> "Same weight"
+        }
+        val repsText = if (reps != s.reps) " for $reps reps" else ""
+        return Suggestion(next, reps, "$did, $vsTarget. $change$repsText.")
+    }
+
     private fun effortClause(t: Target) = t.rir?.let { " at or under ${effortLabel(10 - it)}" } ?: ""
 
     /** "3 × 3–5 · @8 · rest 3:00" */
