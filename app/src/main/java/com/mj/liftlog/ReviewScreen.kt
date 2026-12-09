@@ -79,26 +79,76 @@ fun ReviewScreen(store: Store, workoutId: Long) {
                 listTitle = "From your notes",
             )
         }
-        items(result.exercises, key = { it.name }) { ex ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(ex.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(ex.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    ex.findings.forEach { FindingRow(it) }
-                    ex.nextTime?.let {
-                        HorizontalDivider()
-                        Text("Next time", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Text(it, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
+        items(result.exercises, key = { it.name }) { ex -> ExerciseReviewCard(ex) }
         item(key = "how") {
             Text(
                 "Everything outside the AI coach card follows fixed rules, so the same log always gets the same review. It checks sets and " +
                     "reps against your plan, effort against the target, rep drop-off and rest between sets, PRs, " +
                     "and how you compare with last time. Notes are scanned for pain, form problems, bar speed, " +
                     "energy and missed reps (\"no pain\" and \"pain free\" are understood).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExerciseReviewCard(ex: Review.ExerciseReview) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(ex.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(ex.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (ex.findings.isEmpty()) FindingRow(Review.Finding(Review.Level.GOOD, "Nothing to flag on this lift."))
+            ex.findings.forEach { FindingRow(it) }
+            ex.nextTime?.let {
+                HorizontalDivider()
+                Text("Next time", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(it, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** One lift's review on its own, for mid-workout: shown in a sheet over the workout. */
+@Composable
+fun LiftReview(store: Store, workoutId: Long, liftName: String) {
+    val unit = Prefs.unit
+    val useRir = Prefs.useRir
+    val pair = remember(store.version, workoutId, liftName, unit, useRir) {
+        Review.load(store.db, workoutId, unit, useRir)?.let { Review.liftOnly(it, liftName) }
+    }
+    if (pair == null) {
+        EmptyState("Log a set first.")
+        return
+    }
+    val (input, result) = pair
+    LazyColumn(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "title") {
+            Text(
+                "Review: $liftName",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        result.exercises.forEach { ex -> item(key = "ex") { ExerciseReviewCard(ex) } }
+        item(key = "ai") {
+            AiCard(
+                task = remember(input, result) { AiPrompt.workoutTask(input, result, liftOnly = true) },
+                intro = "A plain-language take on this lift, plus anything in your notes the rules missed.",
+                listTitle = "From your notes",
+            )
+        }
+        item(key = "how") {
+            Text(
+                "Just this lift: sets and reps against the plan, effort against the target, rep drop-off, rest, PRs, " +
+                    "last time, and your notes for it. The full workout review is on the Finish screen.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),

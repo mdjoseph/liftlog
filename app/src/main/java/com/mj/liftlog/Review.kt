@@ -159,6 +159,16 @@ object Review {
         val exercises: List<ExerciseReview>,
     )
 
+    /**
+     * The review of one exercise on its own, e.g. mid-workout: just that lift's findings, with nothing
+     * about the rest of the session (skipped exercises, session notes). Null if it isn't in the workout.
+     */
+    fun liftOnly(s: SessionInput, name: String): Pair<SessionInput, Result>? {
+        val one = s.copy(note = "", exercises = s.exercises.filter { it.name == name })
+        if (one.exercises.isEmpty()) return null
+        return one to analyze(one).copy(overall = emptyList())
+    }
+
     fun analyze(s: SessionInput): Result {
         val reviews = s.exercises.map { exercise(it, s) }
         val overall = mutableListOf<Finding>()
@@ -173,8 +183,10 @@ object Review {
             overall += if (plannedDone == planned) {
                 Finding(Level.GOOD, "Did all $planned planned exercises.")
             } else {
-                Finding(Level.WARN, "Did $plannedDone of $planned planned exercises. Skipped: " +
-                    s.exercises.filter { e -> e.target != null && e.sets.none { !it.warmup } }.joinToString { it.name } + ".")
+                val notYet = s.exercises.filter { e -> e.target != null && e.sets.none { !it.warmup } }.joinToString { it.name }
+                // Mid-workout, unfinished isn't a problem: just say where things stand.
+                if (s.finishedAt == null) Finding(Level.INFO, "$plannedDone of $planned planned exercises so far. Still to do: $notYet.")
+                else Finding(Level.WARN, "Did $plannedDone of $planned planned exercises. Skipped: $notYet.")
             }
         }
         if (prCount > 0) overall += Finding(Level.GOOD, "$prCount PR${if (prCount > 1) "s" else ""} this session.")
@@ -220,7 +232,11 @@ object Review {
         // 1. Volume and reps against the plan.
         if (t != null) {
             when {
-                ws.size < t.sets -> f += Finding(Level.WARN, "Did ${ws.size} of ${t.sets} planned sets.")
+                ws.size < t.sets -> f += if (s.finishedAt == null) {
+                    Finding(Level.INFO, "${ws.size} of ${t.sets} sets so far.")
+                } else {
+                    Finding(Level.WARN, "Did ${ws.size} of ${t.sets} planned sets.")
+                }
                 ws.size > t.sets + 1 -> f += Finding(Level.INFO, "Did ${ws.size} sets against ${t.sets} planned: extra sets add fatigue for little gain.")
             }
             val short = ws.count { it.reps < t.repMin }
@@ -409,14 +425,15 @@ object Review {
                     else -> null
                 }
             }
-            val thisSession = LastTime(w.startedAt, e.feel, e.note, sets, w.deload)
+            val notes = notesWithSets(e.note, sets)
+            val thisSession = LastTime(w.startedAt, e.feel, notes, sets, w.deload)
             val next = e.target?.let { t ->
                 // Next session's call from today's sets (or the last normal session's after a deload).
                 val base = if (w.deload) db.lastTime(e.exerciseId, w.startedAt, skipDeload = true) else thisSession
                 Calc.suggest(t, base, e.kind, unit)
             }
             ExerciseInput(
-                e.exerciseName, e.kind, e.target, sets, e.feel, e.note,
+                e.exerciseName, e.kind, e.target, sets, e.feel, notes,
                 db.recentSessions(e.exerciseId, w.startedAt, 3), prLabels, next,
             )
         }

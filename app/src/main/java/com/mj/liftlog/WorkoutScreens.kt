@@ -55,6 +55,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -501,11 +503,13 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
     }
     var rpe by remember(entry.id) { mutableStateOf<Double?>(null) }
     var warmup by remember(entry.id) { mutableStateOf(false) }
+    var setNote by remember(entry.id) { mutableStateOf("") }
     var feel by remember(entry.id) { mutableIntStateOf(entry.feel) }
     var note by remember(entry.id) { mutableStateOf(entry.note) }
     var editing by remember { mutableStateOf<LiftSet?>(null) }
     var menu by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
+    var reviewing by remember { mutableStateOf(false) }
     // The set just logged: highlights its row and turns the button into a confirmation for 2 s.
     var justLogged by remember { mutableStateOf<Pair<Long, String>?>(null) }
     LaunchedEffect(justLogged) {
@@ -584,6 +588,13 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            OutlinedTextField(
+                value = setNote,
+                onValueChange = { setNote = it },
+                label = { Text("Note for this set (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier.clip(RoundedCornerShape(8.dp)).clickable { warmup = !warmup }.padding(end = 8.dp),
@@ -603,18 +614,19 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                     },
                     onClick = {
                         if (confirmed != null || !canLog) return@Button
-                        val id = db.addSet(entry.id, w!!, unit, r!!, rpe, warmup)
+                        val id = db.addSet(entry.id, w!!, unit, r!!, rpe, warmup, setNote)
                         if (!warmup && Prefs.autoTimer) RestTimer.start(ctx, target?.rest ?: Prefs.restSeconds)
                         justLogged = id to if (warmup) "Warm-up logged" else "Set ${workingDone + 1} logged"
                         view.performHapticFeedback(
                             if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
                         )
                         focus.clearFocus()
-                        // Fresh inputs for the next set: the coach's numbers (or these again), no RPE, not a warm-up.
+                        // Fresh inputs for the next set: the coach's numbers (or these again), no RPE, not a warm-up, no note.
                         weight = suggestion?.weight?.let(::shown) ?: shown(w)
                         reps = (suggestion?.reps ?: r).toString()
                         rpe = null
                         warmup = false
+                        setNote = ""
                         store.changed()
                     },
                 ) {
@@ -648,17 +660,31 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it; db.updateEntry(entry.id, feel, it) },
-                label = { Text("Notes: bar speed, form, pain, cues…") },
+                label = { Text("Overall notes for this lift: form, pain, cues…") },
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (sets.isNotEmpty()) {
+                OutlinedButton(onClick = { focus.clearFocus(); reviewing = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Review this lift")
+                }
+            }
+        }
+    }
+
+    if (reviewing) {
+        ModalBottomSheet(
+            onDismissRequest = { reviewing = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            LiftReview(store, entry.workoutId, entry.exerciseName)
         }
     }
 
     editing?.let { s ->
         EditSetDialog(
             s, unit, kind,
-            onSave = { nw, nr, nrpe, nwarm ->
-                db.updateSet(s.id, nw, unit, nr, nrpe, nwarm)
+            onSave = { nw, nr, nrpe, nwarm, nnote ->
+                db.updateSet(s.id, nw, unit, nr, nrpe, nwarm, nnote)
                 editing = null
                 store.changed()
             },
@@ -743,15 +769,15 @@ private fun LastTimeLine(last: LastTime, unit: String) {
 private fun SetRow(label: String, s: LiftSet, unit: String, highlight: Boolean, pr: String?, onClick: () -> Unit) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val bg by animateColorAsState(if (highlight) Good.copy(alpha = 0.22f) else Color.Transparent, label = "logged")
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             label,
             modifier = Modifier.width(28.dp),
@@ -787,6 +813,15 @@ private fun SetRow(label: String, s: LiftSet, unit: String, highlight: Boolean, 
             )
         }
     }
+    if (s.note.isNotBlank()) {
+        Text(
+            "“${s.note}”",
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+            modifier = Modifier.padding(start = 28.dp),
+        )
+    }
+    }
 }
 
 @Composable
@@ -794,7 +829,7 @@ private fun EditSetDialog(
     s: LiftSet,
     unit: String,
     kind: Kind,
-    onSave: (Double, Int, Double?, Boolean) -> Unit,
+    onSave: (Double, Int, Double?, Boolean, String) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -803,6 +838,7 @@ private fun EditSetDialog(
     var r by remember { mutableStateOf(s.reps.toString()) }
     var rpe by remember { mutableStateOf(s.rpe) }
     var warm by remember { mutableStateOf(s.warmup) }
+    var n by remember { mutableStateOf(s.note) }
     val ww = w.toDoubleOrNull() ?: if (bw && w.isBlank()) 0.0 else null
     val rr = r.toIntOrNull()
     AlertDialog(
@@ -820,12 +856,19 @@ private fun EditSetDialog(
                     Checkbox(checked = warm, onCheckedChange = { warm = it })
                     Text("Warm-up")
                 }
+                OutlinedTextField(
+                    value = n,
+                    onValueChange = { n = it },
+                    label = { Text("Note for this set") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
         confirmButton = {
             TextButton(
                 enabled = ww != null && rr != null && rr > 0,
-                onClick = { onSave(ww!!, rr!!, rpe, warm) },
+                onClick = { onSave(ww!!, rr!!, rpe, warm, n) },
             ) { Text("Save") }
         },
         dismissButton = {

@@ -85,7 +85,22 @@ data class LiftSet(
     val rpe: Double?,
     val warmup: Boolean,
     val createdAt: Long,
+    /** A note for just this set ("knees caved on rep 3"); blank for none. */
+    val note: String = "",
 )
+
+/**
+ * The exercise's overall note followed by its set notes ("Set 2: knees caved"), as one text:
+ * what the review, the AI and the "Last time" line read.
+ */
+fun notesWithSets(note: String, sets: List<LiftSet>): String {
+    var working = 0
+    val lines = sets.mapNotNull { s ->
+        val label = if (s.warmup) "Warm-up" else "Set ${++working}"
+        s.note.trim().takeIf { it.isNotEmpty() }?.let { "$label: $it" }
+    }
+    return (listOf(note.trim()).filter { it.isNotEmpty() } + lines).joinToString("\n")
+}
 
 data class DatedSet(val workoutId: Long, val date: Long, val set: LiftSet)
 
@@ -144,7 +159,7 @@ fun defaultTarget(kind: Kind): Target = when (kind) {
     else -> t(3, 8, 12, 2.0, 90)
 }
 
-private const val SET_COLS = "s.id, s.entry_id, s.weight, s.unit, s.reps, s.rpe, s.warmup, s.created_at"
+private const val SET_COLS = "s.id, s.entry_id, s.weight, s.unit, s.reps, s.rpe, s.warmup, s.created_at, s.note"
 
 private fun readSet(c: Cursor, o: Int = 0) = LiftSet(
     id = c.getLong(o),
@@ -155,9 +170,10 @@ private fun readSet(c: Cursor, o: Int = 0) = LiftSet(
     rpe = if (c.isNull(o + 5)) null else c.getDouble(o + 5),
     warmup = c.getInt(o + 6) == 1,
     createdAt = c.getLong(o + 7),
+    note = c.getString(o + 8) ?: "",
 )
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db", null, 4) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db", null, 5) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
@@ -197,7 +213,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                 reps INTEGER NOT NULL,
                 rpe REAL,
                 warmup INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL)"""
+                created_at INTEGER NOT NULL,
+                note TEXT NOT NULL DEFAULT '')"""
         )
         db.execSQL("CREATE INDEX entry_workout ON entry(workout_id)")
         db.execSQL("CREATE INDEX entry_exercise ON entry(exercise_id)")
@@ -214,6 +231,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
         if (oldVersion < 2) upgradeTo2(db)
         if (oldVersion < 3) upgradeTo3(db)
         if (oldVersion < 4) upgradeTo4(db)
+        if (oldVersion < 5) db.execSQL("ALTER TABLE lift_set ADD COLUMN note TEXT NOT NULL DEFAULT ''")
     }
 
     /** Version 4: each workout remembers its training-block week and whether it was a deload. */
@@ -649,7 +667,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                  AND EXISTS(SELECT 1 FROM lift_set s WHERE s.entry_id=e.id)
                ORDER BY w.started_at DESC LIMIT ${limit.coerceAtLeast(1)}""", exerciseId, before
         ) { c -> LastTime(c.getLong(1), c.getInt(2), c.getString(3), emptyList(), c.getInt(4) == 1) to c.getLong(0) }
-            .map { (head, entryId) -> head.copy(sets = sets(entryId)) }
+            .map { (head, entryId) -> sets(entryId).let { s -> head.copy(sets = s, note = notesWithSets(head.note, s)) } }
 
     // ---- sets ----
 
@@ -658,7 +676,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
             readSet(it)
         }
 
-    fun addSet(entryId: Long, weight: Double, unit: String, reps: Int, rpe: Double?, warmup: Boolean): Long {
+    fun addSet(entryId: Long, weight: Double, unit: String, reps: Int, rpe: Double?, warmup: Boolean, note: String = ""): Long {
         val pos = query("SELECT COALESCE(MAX(position), -1) + 1 FROM lift_set WHERE entry_id=?", entryId) {
             it.getInt(0)
         }.first()
@@ -671,13 +689,14 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
             put("rpe", rpe)
             put("warmup", if (warmup) 1 else 0)
             put("created_at", System.currentTimeMillis())
+            put("note", note.trim())
         })
     }
 
-    fun updateSet(id: Long, weight: Double, unit: String, reps: Int, rpe: Double?, warmup: Boolean) =
+    fun updateSet(id: Long, weight: Double, unit: String, reps: Int, rpe: Double?, warmup: Boolean, note: String) =
         exec(
-            "UPDATE lift_set SET weight=?, unit=?, reps=?, rpe=?, warmup=? WHERE id=?",
-            weight, unit, reps, rpe, if (warmup) 1 else 0, id,
+            "UPDATE lift_set SET weight=?, unit=?, reps=?, rpe=?, warmup=?, note=? WHERE id=?",
+            weight, unit, reps, rpe, if (warmup) 1 else 0, note.trim(), id,
         )
 
     fun deleteSet(id: Long) = exec("DELETE FROM lift_set WHERE id=?", id)
@@ -696,10 +715,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
     fun exportCsv(): String {
         fun q(s: String) = "\"" + s.replace("\"", "\"\"") + "\""
         val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-        val sb = StringBuilder("date,exercise,set_type,weight,unit,reps,rpe,feel,exercise_note,session_note,bodyweight\n")
+        val sb = StringBuilder("date,exercise,set_type,weight,unit,reps,rpe,feel,exercise_note,session_note,bodyweight,set_note\n")
         readableDatabase.rawQuery(
             """SELECT w.started_at, x.name, s.warmup, s.weight, s.unit, s.reps, s.rpe,
-                      e.feel, e.note, w.note, w.bodyweight
+                      e.feel, e.note, w.note, w.bodyweight, s.note
                FROM lift_set s
                JOIN entry e ON e.id=s.entry_id
                JOIN exercise x ON x.id=e.exercise_id
@@ -719,7 +738,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                     .append(if (feel in 1..FEELS.size) FEELS[feel - 1] else "").append(',')
                     .append(q(c.getString(8))).append(',')
                     .append(q(c.getString(9))).append(',')
-                    .append(if (c.isNull(10)) "" else Calc.fmt(c.getDouble(10)))
+                    .append(if (c.isNull(10)) "" else Calc.fmt(c.getDouble(10))).append(',')
+                    .append(q(c.getString(11) ?: ""))
                     .append('\n')
             }
         }

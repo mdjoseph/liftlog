@@ -32,7 +32,8 @@ object AiPrompt {
     /** [changes]: raw machine-readable lines (plan review only), checked by PlanChanges.fromAi. */
     data class Parts(val summary: String, val missed: List<String>, val changes: List<String> = emptyList())
 
-    fun workoutTask(s: Review.SessionInput, r: Review.Result) = Task(SYSTEM, build(s, r), MISSED_HEADER)
+    fun workoutTask(s: Review.SessionInput, r: Review.Result, liftOnly: Boolean = false) =
+        Task(SYSTEM, build(s, r, liftOnly), MISSED_HEADER)
 
     val PLAN_SYSTEM = """
         You are an experienced powerlifting coach reviewing an athlete's weekly training plan. The athlete is a
@@ -84,7 +85,8 @@ object AiPrompt {
         appendLine(PlanChanges.AI_FORMAT)
     }
 
-    fun build(s: Review.SessionInput, r: Review.Result): String = buildString {
+    fun build(s: Review.SessionInput, r: Review.Result, liftOnly: Boolean = false): String = buildString {
+        if (liftOnly) appendLine("This is a review of ONE exercise, often mid-workout. Talk only about this exercise, not the rest of the session.")
         appendLine("Workout: ${s.title}" + when {
             s.deload -> " (deload week)"
             s.blockWeek != null -> " (training block week ${s.blockWeek})"
@@ -110,7 +112,7 @@ object AiPrompt {
             appendLine()
         }
         appendLine("Reply in exactly this format:")
-        appendLine("$SUMMARY_HEADER 2 to 4 sentences on how the session went and the single most important thing for next time.")
+        appendLine("$SUMMARY_HEADER 2 to 4 sentences on how ${if (liftOnly) "this lift" else "the session"} went and the single most important thing for next time.")
         appendLine("$MISSED_HEADER one line per point, each starting with \"- \", for anything in the athlete's notes that the")
         appendLine("rule-based findings above do not already cover. If there is nothing, write \"- Nothing extra.\"")
     }
