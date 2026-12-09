@@ -1,0 +1,252 @@
+package com.mj.liftlog
+
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.roundToLong
+
+val FEELS = listOf("Awful", "Rough", "OK", "Good", "Great")
+
+/** What to do next on an exercise. weight is null when there's no history to go on. */
+data class Suggestion(val weight: Double?, val reps: Int, val why: String)
+
+data class PlateResult(val perSide: List<Double>, val leftover: Double)
+data class TrendPoint(val date: Long, val e1rm: Double)
+data class RepMax(val reps: Int, val weight: Double, val date: Long)
+data class PrEvent(val date: Long, val set: LiftSet, val kind: String)
+data class PrInfo(val e1rmIds: Set<Long>, val repIds: Set<Long>, val events: List<PrEvent>)
+data class Stats(
+    val bestE1rm: Double,
+    val bestE1rmDate: Long,
+    val trend: List<TrendPoint>,
+    val repMaxes: List<RepMax>,
+    val prs: PrInfo,
+)
+
+object Calc {
+    private const val LB_PER_KG = 2.2046226218
+
+    fun convert(weight: Double, from: String, to: String): Double = when {
+        from == to -> weight
+        from == "kg" -> weight * LB_PER_KG
+        else -> weight / LB_PER_KG
+    }
+
+    /**
+     * Estimated 1RM. Uses Epley, counting reps in reserve when an RPE is given:
+     * 3 reps at RPE 8 is treated as 5 reps to failure.
+     */
+    fun e1rm(weight: Double, reps: Int, rpe: Double?): Double {
+        if (reps <= 0) return 0.0
+        val toFailure = reps + (rpe?.let { (10.0 - it).coerceAtLeast(0.0) } ?: 0.0)
+        return if (toFailure <= 1.0) weight else weight * (1 + toFailure / 30.0)
+    }
+
+    fun e1rm(s: LiftSet, unit: String) = e1rm(convert(s.weight, s.unit, unit), s.reps, s.rpe)
+
+    fun fmt(d: Double): String {
+        val r = (d * 100).roundToLong() / 100.0
+        return if (r % 1.0 == 0.0) r.toLong().toString()
+        else r.toString().trimEnd('0').trimEnd('.')
+    }
+
+    /** "4×45 + 10" style summary of the plates on one side. */
+    fun plateText(perSide: List<Double>): String =
+        perSide.groupingBy { it }.eachCount().entries
+            .joinToString(" + ") { (p, n) -> if (n > 1) "$n×${fmt(p)}" else fmt(p) }
+
+    fun roundTo(v: Double, step: Double) = if (step <= 0) v else (v / step).roundToLong() * step
+
+    /** Smallest sensible jump for this kind of loading. */
+    fun increment(kind: Kind, unit: String): Double {
+        val kg = unit == "kg"
+        return when (kind) {
+            Kind.BARBELL, Kind.BODYWEIGHT, Kind.PLATES_TWO -> if (kg) 2.5 else 5.0
+            Kind.PLATES_ONE -> if (kg) 1.25 else 2.5
+            Kind.DUMBBELL -> if (kg) 2.0 else 5.0
+            Kind.MACHINE -> if (kg) 5.0 else 10.0
+        }
+    }
+
+    /**
+     * The coach: double progression with an effort check. Work up through the rep range at the
+     * target RIR; once every planned set reaches the top of the range without going past the
+     * target effort, add the smallest jump and start again at the bottom of the range.
+     */
+    fun suggest(t: Target, last: LastTime?, kind: Kind, unit: String, deload: Boolean = false): Suggestion {
+        val work = last?.sets?.filter { !it.warmup && it.reps > 0 }.orEmpty()
+        val range = if (t.repMin == t.repMax) "${t.repMin}" else "${t.repMin}–${t.repMax}"
+        if (deload) {
+            val top = work.maxOfOrNull { convert(it.weight, it.unit, unit) } ?: 0.0
+            val setsText = if (t.sets == 1) "1 easy set" else "${t.sets} easy sets"
+            if (top <= 0) {
+                return Suggestion(if (kind == Kind.BODYWEIGHT && work.isNotEmpty()) 0.0 else null, t.repMin,
+                    "Deload week: $setsText of ${t.repMin}. Leave plenty in the tank.")
+            }
+            val w = roundTo(top * Block.DELOAD_LOAD, increment(kind, unit))
+            return Suggestion(
+                w, t.repMin,
+                "Deload week: about 90% of your last working weight, $setsText of ${t.repMin}. " +
+                    "The point is to recover, so stop well short of failure.",
+            )
+        }
+        if (work.isEmpty()) {
+            return if (kind == Kind.BODYWEIGHT) {
+                Suggestion(null, t.repMin, "First time: aim for $range reps per set.")
+            } else {
+                val reach = t.repMax + (t.rir ?: 0.0).toInt()
+                Suggestion(null, t.repMin, "First time: pick a weight you could lift about $reach times, then do $range.")
+            }
+        }
+        val inc = increment(kind, unit)
+        // Judge by the sets done inside the rep range: heavy singles or back-offs don't count.
+        val inRange = work.filter { it.reps >= t.repMin }
+        if (inRange.isEmpty()) {
+            val best = work.maxOf { e1rm(it, unit) }
+            if (best <= 0) return Suggestion(0.0, t.repMin, "Aim for $range reps per set.")
+            val reps = t.repMin + (t.rir ?: 0.0)
+            val est = roundTo(if (reps <= 1) best else best / (1 + reps / 30.0), inc)
+            return Suggestion(
+                est, t.repMin,
+                "Last time's sets were under ${t.repMin} reps. About ${fmt(est)} gets ${t.repMin} reps${effortClause(t)} from your e1RM of ${fmt(roundTo(best, 1.0))}.",
+            )
+        }
+        val top = inRange.maxOf { convert(it.weight, it.unit, unit) }
+        val topSets = inRange.filter { kotlin.math.abs(convert(it.weight, it.unit, unit) - top) < 0.01 }
+        val minReps = topSets.minOf { it.reps }
+        val targetRpe = t.rir?.let { 10 - it }
+        val easyEnough = targetRpe == null || topSets.all { it.rpe == null || it.rpe <= targetRpe + 1e-6 }
+        val wayTooHard = targetRpe != null && topSets.any { it.rpe != null && it.rpe >= targetRpe + 1.5 }
+        val hitTop = topSets.size >= t.sets && topSets.sortedByDescending { it.reps }.take(t.sets).all { it.reps >= t.repMax }
+        val weightText = if (top > 0) fmt(top) else "BW"
+        return when {
+            hitTop && easyEnough && kind == Kind.BODYWEIGHT && top == 0.0 -> Suggestion(
+                0.0, t.repMax,
+                "You hit ${t.sets}×${t.repMax} last time. Add a little weight or slow the reps down to keep it in range.",
+            )
+            hitTop && easyEnough -> Suggestion(
+                top + inc, t.repMin,
+                "You hit ${t.sets}×${t.repMax} at $weightText last time${effortClause(t)}. Add ${fmt(inc)} $unit.",
+            )
+            minReps < t.repMin && wayTooHard && top > inc -> Suggestion(
+                top - inc, t.repMin,
+                "Last time ran well past the target effort and fell short of ${t.repMin} reps. Drop ${fmt(inc)} $unit and own the range.",
+            )
+            wayTooHard -> Suggestion(
+                top, minReps.coerceIn(t.repMin, t.repMax),
+                "Last time ran harder than planned. Same weight, same reps, closer to the target effort.",
+            )
+            else -> {
+                val goal = (minReps + 1).coerceIn(t.repMin, t.repMax)
+                Suggestion(
+                    top, goal,
+                    "Stay at $weightText and aim for $goal reps on all ${t.sets} sets. " +
+                        "Once every set hits ${t.repMax}${effortClause(t)}, the weight goes up.",
+                )
+            }
+        }
+    }
+
+    private fun effortClause(t: Target) = t.rir?.let { " at or under ${effortLabel(10 - it)}" } ?: ""
+
+    /** "3 × 3–5 · @8 · rest 3:00" */
+    fun targetText(t: Target): String = buildString {
+        append("${t.sets} × ")
+        append(if (t.repMin == t.repMax) "${t.repMin}" else "${t.repMin}–${t.repMax}")
+        t.rir?.let { append(" · ").append(effortLabel(10 - it)) }
+        t.rest?.let { append(" · rest ").append(Fmt.clock(it.toLong())) }
+    }
+
+    /** Plates for one side (or the only peg, with sides = 1), heaviest first. */
+    fun plates(target: Double, bar: Double, available: List<Double>, sides: Int = 2): PlateResult {
+        var side = (target - bar) / sides
+        if (side <= 0) return PlateResult(emptyList(), 0.0)
+        val out = mutableListOf<Double>()
+        for (p in available.filter { it > 0 }.sortedDescending()) {
+            while (side >= p - 1e-9) {
+                out += p
+                side -= p
+            }
+        }
+        return PlateResult(out, if (side < 1e-6) 0.0 else side * sides)
+    }
+
+    /**
+     * Walks an exercise's history in order and marks PR sets. A set is an e1RM PR when it beats
+     * every earlier estimate, and a rep PR when it is heavier than anything done for at least
+     * as many reps. Warm-ups never count, and the very first session sets no PRs.
+     */
+    fun prs(history: List<DatedSet>, unit: String): PrInfo {
+        var best = 0.0
+        val heaviestForReps = HashMap<Int, Double>()
+        val e1 = HashSet<Long>()
+        val rep = HashSet<Long>()
+        val events = ArrayList<PrEvent>()
+        val firstWorkout = history.firstOrNull { !it.set.warmup }?.workoutId
+        for (d in history) {
+            val s = d.set
+            if (s.warmup || s.reps <= 0) continue
+            val w = convert(s.weight, s.unit, unit)
+            val e = e1rm(w, s.reps, s.rpe)
+            val prevAtLeast = heaviestForReps.filterKeys { it >= s.reps }.values.maxOrNull()
+            val counts = d.workoutId != firstWorkout
+            if (counts && e > best + 1e-6) {
+                e1 += s.id
+                events += PrEvent(d.date, s, "e1RM")
+            } else if (counts && prevAtLeast != null && w > prevAtLeast + 1e-6) {
+                rep += s.id
+                events += PrEvent(d.date, s, "${s.reps}RM")
+            }
+            if (e > best) best = e
+            if (w > (heaviestForReps[s.reps] ?: 0.0)) heaviestForReps[s.reps] = w
+        }
+        return PrInfo(e1, rep, events)
+    }
+
+    fun stats(history: List<DatedSet>, unit: String): Stats {
+        val working = history.filter { !it.set.warmup && it.set.reps > 0 }
+        var best = 0.0
+        var bestDate = 0L
+        val trend = working.groupBy { it.workoutId }.values.map { sets ->
+            val top = sets.maxOf { e1rm(it.set, unit) }
+            TrendPoint(sets.first().date, top)
+        }
+        working.forEach {
+            val e = e1rm(it.set, unit)
+            if (e > best) { best = e; bestDate = it.date }
+        }
+        val repMaxes = listOf(1, 2, 3, 4, 5, 6, 8, 10).mapNotNull { r ->
+            working.filter { it.set.reps >= r }
+                .maxByOrNull { convert(it.set.weight, it.set.unit, unit) }
+                ?.let { RepMax(r, convert(it.set.weight, it.set.unit, unit), it.date) }
+        }
+        return Stats(best, bestDate, trend, repMaxes, prs(history, unit))
+    }
+}
+
+/** RPE 8 shows as "@8", or as "2 RIR" when the effort scale is set to RIR. */
+fun effortLabel(rpe: Double?): String? =
+    rpe?.let { if (Prefs.useRir) "${Calc.fmt(10 - it)} RIR" else "@${Calc.fmt(it)}" }
+
+object Fmt {
+    private fun f(pattern: String, ms: Long): String =
+        DateTimeFormatter.ofPattern(pattern).format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+
+    fun date(ms: Long) = f("EEE, MMM d, yyyy", ms)
+    fun shortDate(ms: Long) = f("MMM d", ms)
+    fun dateTime(ms: Long) = f("EEE, MMM d · h:mm a", ms)
+
+    fun duration(ms: Long): String {
+        val m = ms / 60_000
+        return if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
+    }
+
+    fun clock(seconds: Long) = "%d:%02d".format(seconds / 60, seconds % 60)
+
+    /** "315" or "BW" for an unloaded bodyweight set. */
+    fun weight(s: LiftSet, unit: String): String =
+        if (s.weight == 0.0) "BW" else Calc.fmt(Calc.convert(s.weight, s.unit, unit))
+
+    fun set(s: LiftSet, unit: String): String =
+        "${weight(s, unit)}×${s.reps}" + (effortLabel(s.rpe)?.let { " $it" } ?: "")
+}

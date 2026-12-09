@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- bar -->
+    <path android:fillColor="#D9D9D9" android:pathData="M22,52h64v4h-64z" />
+    <!-- left plates -->
+    <path android:fillColor="#FF6B3D" android:pathData="M31,36h6v36h-6z" />
+    <path android:fillColor="#FF6B3D" android:pathData="M38,41h4v26h-4z" />
+    <!-- right plates -->
+    <path android:fillColor="#FF6B3D" android:pathData="M71,36h6v36h-6z" />
+    <path android:fillColor="#FF6B3D" android:pathData="M66,41h4v26h-4z" />
+    <!-- collars -->
+    <path android:fillColor="#D9D9D9" android:pathData="M43,49h2v10h-2z" />
+    <path android:fillColor="#D9D9D9" android:pathData="M63,49h2v10h-2z" />
+</vector>

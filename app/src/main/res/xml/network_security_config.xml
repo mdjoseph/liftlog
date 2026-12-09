@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain HTTP only to the build PC's Tailscale address (Tailscale encrypts the link itself). -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">100.116.162.55</domain>
+    </domain-config>
+</network-security-config>

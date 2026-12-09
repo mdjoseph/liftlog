@@ -1,0 +1,515 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package com.mj.liftlog
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+/** The week at a glance: tap a day to edit it. */
+@Composable
+fun PlanScreen(store: Store, openReview: () -> Unit, openDay: (Int) -> Unit) {
+    val plan = remember(store.version) { store.db.planDays().associateBy { it.weekday } }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "block") { BlockCard() }
+        item(key = "review") {
+            Button(onClick = openReview, modifier = Modifier.fillMaxWidth()) { Text("Review my plan") }
+        }
+        if (PlanUndo.available(store)) {
+            item(key = "undo") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "✓ Applied ${PlanUndo.count} change${if (PlanUndo.count == 1) "" else "s"} from the review.",
+                        color = Good,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { PlanUndo.undo(store) }) { Text("Undo") }
+                }
+            }
+        }
+        item {
+            Text(
+                "Each session starts with these exercises and targets. The coach suggests weights from your last session.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
+        for (weekday in 1..7) {
+            val day = plan[weekday]
+            item(key = weekday) {
+                Card(onClick = { openDay(weekday) }, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                WEEKDAYS[weekday - 1],
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (day != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(96.dp),
+                            )
+                            Text(
+                                day?.name ?: "Rest",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = if (day != null) FontWeight.Bold else FontWeight.Normal,
+                                color = if (day != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (day != null && day.items.isNotEmpty()) {
+                            Text(
+                                day.items.joinToString(", ") { it.exerciseName },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 96.dp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Training-block settings: on/off, length, and what each week asks for. */
+@Composable
+private fun BlockCard() {
+    val current = Block.current()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Training block", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        when {
+                            current == null -> "Off: every week uses the plan as written"
+                            current.deload -> "Deload week (${current.number} of ${current.of})"
+                            else -> "Week ${current.number} of ${current.of}"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (current != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = Prefs.blockEnabled,
+                    onCheckedChange = { on ->
+                        if (on) Prefs.updateBlockStart(Block.thisMonday().toEpochDay())
+                        Prefs.updateBlockEnabled(on)
+                    },
+                )
+            }
+            if (current == null) {
+                Text(
+                    "Turn it on to build effort week by week, then deload so you recover and come back stronger.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                return@Column
+            }
+            Text("Block length, deload included", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(4, 5, 6).forEach { n ->
+                    FilterChip(
+                        selected = Prefs.blockWeeks == n,
+                        onClick = { Prefs.updateBlockWeeks(n) },
+                        label = { Text("$n weeks") },
+                    )
+                }
+            }
+            for (n in 1..current.of) {
+                val wk = Block.week(n, current.of)
+                val isNow = n == current.number
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Week $n",
+                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.width(72.dp),
+                    )
+                    Text(
+                        if (wk.deload) {
+                            "Deload: half the sets, ~90% weight, easy"
+                        } else {
+                            "Main lifts ${effortLabel(10 - (2.0 + wk.rirOffset).coerceIn(0.0, 5.0))}, " +
+                                "accessories ${effortLabel(10 - (1.0 + wk.rirOffset).coerceIn(0.0, 5.0))}"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isNow) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                "Shown for lifts planned at @8 (main) and @9 (accessories); each lift shifts from its own target. " +
+                    "After the deload a new block starts by itself.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (current.number != 1) {
+                OutlinedButton(
+                    onClick = { Prefs.updateBlockStart(Block.thisMonday().toEpochDay()) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Restart at week 1 this week") }
+            }
+        }
+    }
+}
+
+/** One weekday: its session name and exercises, or a rest day. */
+@Composable
+fun PlanDayEditor(store: Store, weekday: Int, onDone: () -> Unit) {
+    val db = store.db
+    val day = remember(store.version, weekday) { db.planDay(weekday) }
+    var picking by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<PlanItem?>(null) }
+    var confirmRest by remember { mutableStateOf(false) }
+
+    if (day == null) {
+        Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(32.dp))
+            Text("${WEEKDAYS[weekday - 1]} is a rest day", style = MaterialTheme.typography.titleLarge)
+            Button(onClick = { db.createPlanDay(weekday, "Workout"); store.changed() }) {
+                Text("Plan a session for ${WEEKDAYS[weekday - 1]}")
+            }
+        }
+        return
+    }
+
+    var name by remember(day.id) { mutableStateOf(day.name) }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "name") {
+            OutlinedTextField(
+                value = name,
+                onValueChange = {
+                    name = it
+                    if (it.isNotBlank()) db.renamePlanDay(day.id, it.trim())
+                },
+                label = { Text("Session name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        itemsIndexed(day.items, key = { _, it -> it.id }) { i, item ->
+            Card(onClick = { editing = item }, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.exerciseName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            Calc.targetText(item.target) + " · " + item.kind.label.lowercase(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { db.movePlanItem(day, i, -1); store.changed() }, enabled = i > 0) {
+                        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
+                    }
+                    IconButton(onClick = { db.movePlanItem(day, i, 1); store.changed() }, enabled = i < day.items.lastIndex) {
+                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
+                    }
+                }
+            }
+        }
+        item(key = "add") {
+            OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Add exercise")
+            }
+        }
+        item(key = "rest") {
+            TextButton(onClick = { confirmRest = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("Make ${WEEKDAYS[weekday - 1]} a rest day", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+
+    if (picking) {
+        val all = remember(store.version) { db.exercises() }
+        ExercisePicker(all, onDismiss = { picking = false }) { picked ->
+            val id = db.addExercise(picked)
+            db.addPlanItem(day.id, id, defaultTarget(db.exercises().firstOrNull { it.id == id }?.kind ?: Kind.BARBELL))
+            picking = false
+            store.changed()
+        }
+    }
+    editing?.let { item ->
+        PlanItemDialog(
+            item,
+            others = day.items.filter { it.id != item.id }.map { it.exerciseName },
+            allExercises = { db.exercises() },
+            onSave = { t, kind, swapTo ->
+                db.updatePlanItem(item.id, t)
+                if (swapTo != null && !swapTo.equals(item.exerciseName, ignoreCase = true)) {
+                    db.swapPlanItem(item.id, swapTo, kind)
+                    db.exerciseIdByName(swapTo)?.let { db.setExerciseKind(it, kind) }
+                } else {
+                    db.setExerciseKind(item.exerciseId, kind)
+                }
+                editing = null
+                store.changed()
+            },
+            onRemove = { db.deletePlanItem(item.id); editing = null; store.changed() },
+            onDismiss = { editing = null },
+        )
+    }
+    if (confirmRest) {
+        ConfirmDialog(
+            "Make it a rest day?",
+            "${day.name} and its ${day.items.size} exercises come off ${WEEKDAYS[weekday - 1]}. Past workouts stay in History.",
+            "Make rest day",
+            onConfirm = { db.deletePlanDay(day.id); store.changed(); onDone() },
+            onDismiss = { confirmRest = false },
+        )
+    }
+}
+
+@Composable
+private fun PlanItemDialog(
+    item: PlanItem,
+    others: List<String>,
+    allExercises: () -> List<Exercise>,
+    onSave: (Target, Kind, String?) -> Unit,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var swapTo by remember { mutableStateOf<String?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    val t = item.target
+    var sets by remember { mutableStateOf(t.sets.toString()) }
+    var min by remember { mutableStateOf(t.repMin.toString()) }
+    var max by remember { mutableStateOf(t.repMax.toString()) }
+    var rir by remember { mutableStateOf(t.rir) }
+    var rest by remember { mutableStateOf(t.rest) }
+    var kind by remember { mutableStateOf(item.kind) }
+    val s = sets.toIntOrNull()
+    val lo = min.toIntOrNull()
+    val hi = max.toIntOrNull()
+    val valid = s != null && s > 0 && lo != null && lo > 0 && hi != null && hi >= lo
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(swapTo ?: item.exerciseName) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SwapSection(
+                    current = item.exerciseName,
+                    others = others,
+                    selected = swapTo,
+                    onSelect = { name, k ->
+                        swapTo = name
+                        kind = if (name == null) item.kind else k ?: kind
+                    },
+                    onSearch = { searching = true },
+                )
+                HorizontalDivider()
+                NumberField(sets, { sets = it }, "Sets", 1.0, decimal = false, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(min, { min = it }, "Reps from", 1.0, decimal = false, modifier = Modifier.weight(1f))
+                    NumberField(max, { max = it }, "to", 1.0, decimal = false, modifier = Modifier.weight(1f))
+                }
+                if (lo != null && hi != null && hi < lo) {
+                    Text("The top of the range must be at least the bottom.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Text("Target effort", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(4.0, 3.0, 2.0, 1.0, 0.0).forEach { v ->
+                        FilterChip(
+                            selected = rir == v,
+                            onClick = { rir = if (rir == v) null else v },
+                            label = { Text(if (Prefs.useRir) "${Calc.fmt(v)} RIR" else "@${Calc.fmt(10 - v)}") },
+                        )
+                    }
+                }
+
+                Text("Rest between sets", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(60, 90, 120, 180, 240, 300).forEach { v ->
+                        FilterChip(
+                            selected = rest == v,
+                            onClick = { rest = if (rest == v) null else v },
+                            label = { Text(Fmt.clock(v.toLong())) },
+                        )
+                    }
+                }
+
+                Text("Equipment", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Kind.entries.forEach { k ->
+                        FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.label) })
+                    }
+                }
+                Text(
+                    "Dumbbell weights are per dumbbell. Plate machines log the total plates loaded, not the machine. " +
+                        "Bodyweight lifts log added weight, blank for none.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = { onSave(Target(s!!, lo!!, hi!!, rir, rest), kind, swapTo) }) {
+                Text(if (swapTo != null) "Save & swap" else "Save")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onRemove) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+    if (searching) {
+        val all = remember { allExercises() }
+        ExercisePicker(all, onDismiss = { searching = false }, title = "Swap for…") { picked ->
+            swapTo = picked
+            kind = all.firstOrNull { it.name.equals(picked, true) }?.kind ?: Alternatives.kindFor(picked) ?: kind
+            searching = false
+        }
+    }
+}
+
+/** Similar exercises for this slot, ones you have the equipment for first. Tap one to swap on Save. */
+@Composable
+private fun SwapSection(
+    current: String,
+    others: List<String>,
+    selected: String?,
+    onSelect: (String?, Kind?) -> Unit,
+    onSearch: () -> Unit,
+) {
+    val have = Prefs.gear
+    val options = remember(current, others, have) { Alternatives.similar(current, have, others) }
+    var more by remember { mutableStateOf(false) }
+    val closest = options.filter { it.sameSlot && it.available }.take(5)
+    val rest = options - closest.toSet()
+    val missing = remember(current, have) { Alternatives.missingGear(current, null, have) }
+
+    Text("Swap for something similar", style = MaterialTheme.typography.labelLarge)
+    if (missing.isNotEmpty() && selected == null) {
+        Text(
+            "$current needs ${Alternatives.gearText(missing)}, which isn't ticked in Settings → Equipment.",
+            style = MaterialTheme.typography.bodySmall,
+            color = WarnAmber,
+        )
+    }
+    if (selected != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Swapping $current → $selected on Save. Sets, reps and rest stay the same.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { onSelect(null, null) }) { Text("Keep") }
+        }
+    }
+    if (options.isEmpty()) {
+        Text(
+            "No similar exercises on file for this one. Search to pick any exercise instead.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    val collapsed = closest.ifEmpty { rest.filter { it.available }.take(5) }
+    (if (more) options else collapsed).forEach { o ->
+        SwapRow(o, o.alt.name.equals(selected, true)) { onSelect(o.alt.name, o.alt.kind) }
+    }
+    Row {
+        if (options.size > collapsed.size) {
+            TextButton(onClick = { more = !more }) {
+                Text(if (more) "Fewer" else "More options (${options.size - collapsed.size})")
+            }
+        }
+        TextButton(onClick = onSearch) { Text("Search all…") }
+    }
+}
+
+@Composable
+private fun SwapRow(o: Alternatives.Option, selected: Boolean, onClick: () -> Unit) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        onClick = onClick,
+        enabled = o.available,
+        shape = MaterialTheme.shapes.small,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    o.alt.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (o.available) MaterialTheme.colorScheme.onSurface else muted,
+                )
+                val sub = when {
+                    !o.available -> "Needs ${Alternatives.gearText(o.missing)}"
+                    o.alt.why.isNotEmpty() -> o.alt.why
+                    !o.sameSlot -> o.alt.slot.label
+                    o.alt.gear.isEmpty() -> "Bodyweight"
+                    else -> Alternatives.gearText(o.alt.gear).replaceFirstChar { it.uppercase() }
+                }
+                Text(sub, style = MaterialTheme.typography.labelSmall, color = if (o.available) muted else WarnAmber)
+            }
+            if (selected) Icon(Icons.Filled.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
