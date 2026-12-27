@@ -63,6 +63,37 @@ object Prefs {
     fun updateBlockStart(epochDay: Long) { blockStart = epochDay; sp.edit().putLong("blockStart", epochDay).apply() }
     fun updateBlockWeeks(v: Int) { blockWeeks = v; sp.edit().putInt("blockWeeks", v).apply() }
 
+    /** Week 1 of a block as set up when it started: a working e1RM (or bodyweight) per exercise. */
+    data class StartLift(val e1rm: Double?, val unit: String, val bodyweight: Boolean, val why: String)
+    data class BlockPlan(val created: Long, val lifts: Map<Long, StartLift>)
+
+    fun saveBlockPlan(created: Long, unit: String, lifts: List<BlockStart.Lift>) {
+        val arr = org.json.JSONArray()
+        lifts.filter { it.e1rm != null || it.bodyweight }.forEach { l ->
+            arr.put(org.json.JSONObject().apply {
+                put("id", l.exerciseId)
+                if (l.e1rm != null) put("e1", l.e1rm)
+                put("unit", unit)
+                put("bw", l.bodyweight)
+                put("why", l.why)
+            })
+        }
+        val o = org.json.JSONObject().put("created", created).put("lifts", arr)
+        sp.edit().putString("blockPlan", o.toString()).apply()
+    }
+
+    fun blockPlan(): BlockPlan? = runCatching {
+        val o = org.json.JSONObject(sp.getString("blockPlan", null) ?: return null)
+        val arr = o.getJSONArray("lifts")
+        val lifts = (0 until arr.length()).associate { i ->
+            val l = arr.getJSONObject(i)
+            l.getLong("id") to StartLift(
+                if (l.has("e1")) l.getDouble("e1") else null, l.getString("unit"), l.getBoolean("bw"), l.getString("why"),
+            )
+        }
+        BlockPlan(o.getLong("created"), lifts)
+    }.getOrNull()
+
     val isKg get() = unit == "kg"
     val bar get() = if (isKg) barKg else barLb
     val platesText get() = if (isKg) platesKg else platesLb

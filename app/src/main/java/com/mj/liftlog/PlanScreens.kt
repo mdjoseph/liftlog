@@ -59,7 +59,7 @@ fun PlanScreen(store: Store, openReview: () -> Unit, openDay: (Int) -> Unit) {
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "block") { BlockCard() }
+        item(key = "block") { BlockCard(store) }
         item(key = "review") {
             Button(onClick = openReview, modifier = Modifier.fillMaxWidth()) { Text("Review my plan") }
         }
@@ -122,8 +122,10 @@ fun PlanScreen(store: Store, openReview: () -> Unit, openDay: (Int) -> Unit) {
 
 /** Training-block settings: on/off, length, and what each week asks for. */
 @Composable
-private fun BlockCard() {
+private fun BlockCard(store: Store) {
     val current = Block.current()
+    var starting by remember { mutableStateOf(false) }
+    if (starting) BlockStartDialog(store) { starting = false }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -141,10 +143,7 @@ private fun BlockCard() {
                 }
                 Switch(
                     checked = Prefs.blockEnabled,
-                    onCheckedChange = { on ->
-                        if (on) Prefs.updateBlockStart(Block.thisMonday().toEpochDay())
-                        Prefs.updateBlockEnabled(on)
-                    },
+                    onCheckedChange = { on -> if (on) starting = true else Prefs.updateBlockEnabled(false) },
                 )
             }
             if (current == null) {
@@ -196,12 +195,94 @@ private fun BlockCard() {
             )
             if (current.number != 1) {
                 OutlinedButton(
-                    onClick = { Prefs.updateBlockStart(Block.thisMonday().toEpochDay()) },
+                    onClick = { starting = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Restart at week 1 this week") }
             }
         }
     }
+}
+
+/**
+ * Starting a block: looks at recent sessions and time off, shows week 1's starting weight for
+ * each lift in the plan, and starts the block (week 1 = this week) on confirm.
+ */
+@Composable
+private fun BlockStartDialog(store: Store, onDone: () -> Unit) {
+    val db = store.db
+    val unit = Prefs.unit
+    var weeks by remember { mutableStateOf(Prefs.blockWeeks) }
+    val now = remember { System.currentTimeMillis() }
+    val inputs = remember(store.version) {
+        db.planDays().flatMap { it.items }.distinctBy { it.exerciseId }.map { item ->
+            BlockStart.LiftInput(
+                item.exerciseId, item.exerciseName, item.kind, item.target,
+                db.recentSessions(item.exerciseId, now, 3, skipDeload = true),
+                db.lastTime(item.exerciseId, now)?.date,
+            )
+        }
+    }
+    val lastWorkout = remember(store.version) { db.workouts().firstOrNull { it.workingSets > 0 }?.startedAt }
+    val result = remember(inputs, weeks, unit, Prefs.useRir) {
+        BlockStart.analyze(inputs, lastWorkout, now, Block.week(1, weeks), unit, Prefs.useRir)
+    }
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Start a training block") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(4, 5, 6).forEach { n ->
+                        FilterChip(selected = weeks == n, onClick = { weeks = n }, label = { Text("$n weeks") })
+                    }
+                }
+                val w1 = Block.week(1, weeks)
+                Text(
+                    "Week 1 is this week: main lifts ${effortLabel(10 - (2.0 + w1.rirOffset).coerceIn(0.0, 5.0))}, " +
+                        "accessories ${effortLabel(10 - (1.0 + w1.rirOffset).coerceIn(0.0, 5.0))}. ${result.summary}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (result.lifts.isEmpty()) {
+                    Text("Your plan has no exercises yet.", style = MaterialTheme.typography.bodySmall)
+                }
+                result.lifts.forEach { l ->
+                    val p = l.preview
+                    val t1 = inputs.first { it.exerciseId == l.exerciseId }.target.let { Block.adjust(it, w1) }
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(l.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(
+                                when {
+                                    p.weight == null -> "${p.reps} reps"
+                                    p.weight == 0.0 -> "BW × ${p.reps}"
+                                    else -> "${Calc.fmt(p.weight)} $unit × ${p.reps}"
+                                } + (t1.rir?.let { " " + effortLabel(10 - it) } ?: ""),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(l.why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text(
+                    "Each lift's first session of the block starts here; after that the coach builds from what you log.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                Prefs.updateBlockWeeks(weeks)
+                Prefs.updateBlockStart(Block.thisMonday().toEpochDay())
+                Prefs.saveBlockPlan(System.currentTimeMillis(), unit, result.lifts)
+                Prefs.updateBlockEnabled(true)
+                store.changed()
+                onDone()
+            }) { Text("Start block") }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+    )
 }
 
 /** One weekday: its session name and exercises, or a rest day. */

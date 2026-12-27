@@ -10,6 +10,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -483,7 +485,10 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
     val baseline = remember(store.version, entry.exerciseId, startedAt) {
         db.lastTime(entry.exerciseId, startedAt, skipDeload = true)
     }
-    val suggestion = remember(entry.id, baseline, unit) { target?.let { Calc.suggest(it, baseline, kind, unit, deload) } }
+    val suggestion = remember(entry.id, baseline, last, unit) {
+        blockStartSuggestion(entry, last, startedAt, unit, deload)
+            ?: target?.let { Calc.suggest(it, baseline, kind, unit, deload) }
+    }
 
     // New-set inputs start from the last set logged here, else the coach's suggestion,
     // else last session's first working set.
@@ -714,6 +719,25 @@ fun weightLabel(kind: Kind) = when (kind) {
     Kind.PLATES_TWO, Kind.PLATES_ONE -> "Plates"
     Kind.BODYWEIGHT -> "Added"
     else -> "Weight"
+}
+
+/**
+ * A lift's first session of a new block (its first run through, before the deload): the week 1
+ * start worked out from recent training when the block began. Null once the lift has been done
+ * in the block, or when there's no setup for it; the coach's usual call applies then.
+ */
+private fun blockStartSuggestion(entry: Entry, last: LastTime?, startedAt: Long, unit: String, deload: Boolean): Suggestion? {
+    val target = entry.target ?: return null
+    if (deload || !Prefs.blockEnabled) return null
+    val plan = Prefs.blockPlan() ?: return null
+    if (startedAt < plan.created || (last != null && last.date >= plan.created)) return null
+    fun monday(ms: Long) = Block.thisMonday(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate())
+    if (ChronoUnit.WEEKS.between(monday(plan.created), monday(startedAt)) >= Prefs.blockWeeks) return null
+    val start = plan.lifts[entry.exerciseId] ?: return null
+    val why = "Block start: ${start.why}"
+    if (start.bodyweight) return Suggestion(0.0, (target.repMin + target.repMax) / 2, why)
+    val e1 = Calc.convert(start.e1rm ?: return null, start.unit, unit)
+    return BlockStart.prescribe(e1, target, entry.kind, unit, why)
 }
 
 /** What to load for the next set, and why, from the effort of the last one. */
