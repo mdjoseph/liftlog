@@ -229,6 +229,48 @@ object Calc {
         return s.copy(weight = top, why = "Held at last time's ${fmt(top)} because $where still hurt at the end of that session. " + s.why)
     }
 
+    data class WarmSet(val weight: Double, val reps: Int, val sets: Int = 1)
+
+    /**
+     * A lean warm-up ramp to [work] × [workReps]: few sets, reps dropping as the weight climbs, so
+     * the work sets get the energy. Barbell lifts start from the empty bar (deadlifts from the
+     * bar with the biggest plates, at floor height); plate-loaded machines from the empty machine.
+     * Heavier work sets (5 reps or fewer) end with a single around 85–90%. [extraEasy] doubles the
+     * first light set, for a joint that hurt early last time. Empty for other kinds of loading.
+     */
+    fun warmups(work: Double?, workReps: Int, kind: Kind, unit: String, bar: Double, plates: List<Double>, name: String, extraEasy: Boolean = false): List<WarmSet> {
+        if (work == null || work <= 0) return emptyList()
+        val inc = if (unit == "kg") 2.5 else 5.0
+        val pulled = Regex("\\bdeadlift", RegexOption.IGNORE_CASE).containsMatchIn(name) &&
+            !Regex("romanian|rdl|stiff", RegexOption.IGNORE_CASE).containsMatchIn(name)
+        val start = when {
+            kind == Kind.BARBELL && pulled -> bar + 2 * (plates.maxOrNull() ?: if (unit == "kg") 20.0 else 45.0)
+            kind == Kind.BARBELL -> bar
+            kind.plateLoaded -> 0.0
+            else -> return emptyList()
+        }
+        val steps = when {
+            workReps <= 3 -> listOf(0.4 to 5, 0.6 to 3, 0.75 to 2, 0.85 to 1, 0.92 to 1)
+            workReps <= 5 -> listOf(0.4 to 5, 0.6 to 3, 0.75 to 2, 0.87 to 1)
+            else -> listOf(0.5 to 5, 0.7 to 3)
+        }
+        val out = mutableListOf<WarmSet>()
+        if (start < work - inc) out += WarmSet(start, if (pulled) 5 else if (start == 0.0) 10 else 8, if (extraEasy) 2 else 1)
+        // Too light for a ramp: the bar (or machine) is the warm-up.
+        if (work - start < 2 * inc * 3 && start > 0) return out
+        var prev = start
+        for ((pct, reps) in steps) {
+            val w = roundTo(work * pct, inc)
+            // Each step clearly heavier than the last, and clearly lighter than the work sets.
+            if (w < prev + 2 * inc || w > work - 2 * inc || w > work * 0.93) continue
+            // Deadlifts already start at 135: skip a first step that's barely heavier.
+            if (pulled && prev == start && w < start * 1.5) continue
+            out += WarmSet(w, reps)
+            prev = w
+        }
+        return out
+    }
+
     private fun effortClause(t: Target) = t.rir?.let { " at or under ${effortLabel(10 - it)}" } ?: ""
 
     /** "3 × 3–5 · @8 · rest 3:00" */
@@ -317,6 +359,18 @@ object Fmt {
     fun date(ms: Long) = f("EEE, MMM d, yyyy", ms)
     fun shortDate(ms: Long) = f("MMM d", ms)
     fun dateTime(ms: Long) = f("EEE, MMM d · h:mm a", ms)
+
+    /**
+     * A workout's length. If it spans more than 4 hours (started early, or Finish tapped the next
+     * day), count from the first set to the last instead; with no sets there's nothing to show.
+     */
+    fun workoutLength(start: Long, finish: Long, lastSet: Long?, firstSet: Long? = null): String? {
+        val span = finish - start
+        if (span <= 4 * 3_600_000L) return duration(span)
+        if (lastSet == null || lastSet <= start) return null
+        val from = if (firstSet != null && lastSet - start > 4 * 3_600_000L) firstSet else start
+        return duration(lastSet - from)
+    }
 
     fun duration(ms: Long): String {
         val m = ms / 60_000

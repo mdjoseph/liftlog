@@ -19,8 +19,8 @@ android {
         applicationId = "com.mj.liftlog"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "2.8"
+        versionCode = 21
+        versionName = "3.0"
     }
 
     signingConfigs {

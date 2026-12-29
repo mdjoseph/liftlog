@@ -62,6 +62,9 @@ data class WorkoutSummary(
     val exercises: String,
     val workingSets: Int,
     val title: String = "",
+    /** When the last set was logged, for a sane length when Finish was tapped hours later. */
+    val lastSetAt: Long? = null,
+    val firstSetAt: Long? = null,
 )
 
 /** One exercise within a workout: holds the "how did it feel" rating and notes. */
@@ -564,8 +567,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
         }
     }
 
-    fun finishWorkout(id: Long) =
-        exec("UPDATE workout SET finished_at=? WHERE id=?", System.currentTimeMillis(), id)
+    fun finishWorkout(id: Long, at: Long = System.currentTimeMillis()) =
+        exec("UPDATE workout SET finished_at=? WHERE id=?", at, id)
+
+    fun lastSetAt(workoutId: Long): Long? = query(
+        "SELECT MAX(s.created_at) FROM lift_set s JOIN entry e ON e.id=s.entry_id WHERE e.workout_id=?", workoutId,
+    ) { if (it.isNull(0)) null else it.getLong(0) }.firstOrNull()
 
     fun deleteWorkout(id: Long) = exec("DELETE FROM workout WHERE id=?", id)
 
@@ -594,7 +601,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
             """SELECT w.id, w.started_at, w.finished_at,
                  (SELECT COUNT(*) FROM lift_set s JOIN entry e ON e.id=s.entry_id
                   WHERE e.workout_id=w.id AND s.warmup=0),
-                 w.title
+                 w.title,
+                 (SELECT MAX(s.created_at) FROM lift_set s JOIN entry e ON e.id=s.entry_id WHERE e.workout_id=w.id),
+                 (SELECT MIN(s.created_at) FROM lift_set s JOIN entry e ON e.id=s.entry_id WHERE e.workout_id=w.id)
                FROM workout w ORDER BY w.started_at DESC"""
         ) { c ->
             WorkoutSummary(
@@ -604,6 +613,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                 exercises = "",
                 workingSets = c.getInt(3),
                 title = c.getString(4),
+                lastSetAt = if (c.isNull(5)) null else c.getLong(5),
+                firstSetAt = if (c.isNull(6)) null else c.getLong(6),
             )
         }
         return rows.map { w -> w.copy(exercises = entries(w.id).joinToString(", ") { it.exerciseName }) }

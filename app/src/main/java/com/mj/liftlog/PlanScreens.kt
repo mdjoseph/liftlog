@@ -125,6 +125,7 @@ fun PlanScreen(store: Store, openReview: () -> Unit, openDay: (Int) -> Unit) {
 private fun BlockCard(store: Store) {
     val current = Block.current()
     var starting by remember { mutableStateOf(false) }
+    var showWeeks by remember { mutableStateOf(false) }
     if (starting) BlockStartDialog(store) { starting = false }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -154,45 +155,58 @@ private fun BlockCard(store: Store) {
                 )
                 return@Column
             }
-            Text("Block length, deload included", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(4, 5, 6).forEach { n ->
-                    FilterChip(
-                        selected = Prefs.blockWeeks == n,
-                        onClick = { Prefs.updateBlockWeeks(n) },
-                        label = { Text("$n weeks") },
-                    )
-                }
-            }
-            for (n in 1..current.of) {
-                val wk = Block.week(n, current.of)
-                val isNow = n == current.number
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Week $n",
-                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.width(72.dp),
-                    )
-                    Text(
-                        if (wk.deload) {
-                            "Deload: half the sets, ~90% weight, easy"
-                        } else {
-                            "Main lifts ${effortLabel(10 - (2.0 + wk.rirOffset).coerceIn(0.0, 5.0))}, " +
-                                "accessories ${effortLabel(10 - (1.0 + wk.rirOffset).coerceIn(0.0, 5.0))}"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isNow) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            // This week's ask up front; the whole block and its length behind a toggle.
+            val now = current
             Text(
-                "Shown for lifts planned at @8 (main) and @9 (accessories); each lift shifts from its own target. " +
-                    "After the deload a new block starts by itself.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (now.deload) "This week: deload. Half the sets, ~90% weight, easy."
+                else "This week: main lifts ${effortLabel(10 - (2.0 + now.rirOffset).coerceIn(0.0, 5.0))}, " +
+                    "accessories ${effortLabel(10 - (1.0 + now.rirOffset).coerceIn(0.0, 5.0))}",
+                style = MaterialTheme.typography.bodyMedium,
             )
+            TextButton(onClick = { showWeeks = !showWeeks }, contentPadding = PaddingValues(0.dp)) {
+                Text(if (showWeeks) "Hide the block" else "Show all ${current.of} weeks and block length")
+            }
+            if (showWeeks) {
+                Text("Block length, deload included", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(4, 5, 6).forEach { n ->
+                        FilterChip(
+                            selected = Prefs.blockWeeks == n,
+                            onClick = { Prefs.updateBlockWeeks(n) },
+                            label = { Text("$n weeks") },
+                        )
+                    }
+                }
+                for (n in 1..current.of) {
+                    val wk = Block.week(n, current.of)
+                    val isNow = n == current.number
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Week $n",
+                            fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.width(72.dp),
+                        )
+                        Text(
+                            if (wk.deload) {
+                                "Deload: half the sets, ~90% weight, easy"
+                            } else {
+                                "Main lifts ${effortLabel(10 - (2.0 + wk.rirOffset).coerceIn(0.0, 5.0))}, " +
+                                    "accessories ${effortLabel(10 - (1.0 + wk.rirOffset).coerceIn(0.0, 5.0))}"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isNow) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Text(
+                    "Shown for lifts planned at @8 (main) and @9 (accessories); each lift shifts from its own target. " +
+                        "After the deload a new block starts by itself.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (current.number != 1) {
                 OutlinedButton(
                     onClick = { starting = true },

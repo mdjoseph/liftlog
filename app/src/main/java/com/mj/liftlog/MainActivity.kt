@@ -2,6 +2,7 @@
 
 package com.mj.liftlog
 
+import androidx.compose.foundation.layout.FlowRow
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -391,12 +392,15 @@ fun EffortPicker(rpe: Double?, onChange: (Double?) -> Unit) {
     val options: List<Pair<String, Double>> =
         if (Prefs.useRir) listOf(5, 4, 3, 2, 1, 0).map { "$it" to 10.0 - it }
         else listOf(6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0).map { Calc.fmt(it) to it }
-    Row(
-        Modifier.horizontalScroll(rememberScrollState()),
+    // Wraps rather than scrolls, so the hard end of the scale (9–10) is never off-screen.
+    FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(if (Prefs.useRir) "RIR" else "RPE", style = MaterialTheme.typography.labelLarge)
+        Text(
+            if (Prefs.useRir) "RIR" else "RPE",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.align(Alignment.CenterVertically).padding(end = 2.dp),
+        )
         options.forEach { (label, v) ->
             FilterChip(
                 selected = rpe == v,

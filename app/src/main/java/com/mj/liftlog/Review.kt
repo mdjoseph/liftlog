@@ -293,7 +293,10 @@ object Review {
         }
 
         val stats = buildList {
-            s.finishedAt?.let { add("Time" to Fmt.duration(it - s.startedAt)) }
+            s.finishedAt?.let { fin ->
+                val times = s.exercises.flatMap { it.sets }.map { it.createdAt }
+                Fmt.workoutLength(s.startedAt, fin, times.maxOrNull(), times.minOrNull())?.let { add("Time" to it) }
+            }
             add("Working sets" to working.toString())
             add("Exercises" to done.toString())
             if (prCount > 0) add("PRs" to prCount.toString())

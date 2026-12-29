@@ -1,7 +1,8 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.mj.liftlog
 
+import androidx.compose.material3.CardDefaults
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
@@ -23,6 +24,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -325,9 +328,16 @@ fun WorkoutSummaryCard(w: WorkoutSummary, onClick: () -> Unit) {
                     modifier = Modifier.weight(1f),
                 )
                 if (w.finishedAt == null) {
-                    Text("in progress", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                    val stale = System.currentTimeMillis() - w.startedAt > 12 * 3_600_000L
+                    Text(
+                        if (stale) "not finished" else "in progress",
+                        color = if (stale) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 } else {
-                    Text(Fmt.duration(w.finishedAt - w.startedAt), style = MaterialTheme.typography.labelLarge)
+                    Fmt.workoutLength(w.startedAt, w.finishedAt, w.lastSetAt, w.firstSetAt)?.let {
+                        Text(it, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
             Text(
@@ -369,6 +379,28 @@ fun WorkoutEditor(
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (isActive && System.currentTimeMillis() - workout.startedAt > 12 * 3_600_000L) {
+            item(key = "stale") {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "This workout was started ${Fmt.dateTime(workout.startedAt)} and never finished.",
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                db.finishWorkout(workoutId, db.lastSetAt(workoutId) ?: workout.startedAt)
+                                store.changed()
+                            }) { Text("Finish it") }
+                            TextButton(onClick = { confirmDelete = true }) { Text("Discard") }
+                        }
+                    }
+                }
+            }
+        }
         item(key = "header") { WorkoutHeader(store, workout) }
         items(entries, key = { it.id }) { e -> ExerciseCard(store, e, workout.startedAt, workout.deload) }
         item(key = "add") {
@@ -499,9 +531,22 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
     val prior = last?.sets?.firstOrNull { !it.warmup }
     // The next set, adjusted from the effort of the last working set logged here.
     val next = remember(sets, target, unit, Prefs.useRir, deload) { Calc.nextSet(target, sets, kind, unit, Prefs.useRir, deload) }
+    // Suggested warm-up, one entry per set, toward the coach's weight (or last time's top set).
+    val warmPlan = remember(entry.id, suggestion, last, unit, Prefs.bar, Prefs.plates, lastPain) {
+        val work = suggestion?.weight
+            ?: last?.sets?.filter { !it.warmup }?.maxOfOrNull { Calc.convert(it.weight, it.unit, unit) }
+        val workReps = suggestion?.reps ?: target?.repMin ?: last?.sets?.firstOrNull { !it.warmup }?.reps ?: 5
+        Calc.warmups(work, workReps, kind, unit, Prefs.bar, Prefs.plates, entry.exerciseName,
+            extraEasy = lastPain?.course == Notes.PainCourse.WARMED_OUT)
+            .flatMap { ws -> List(ws.sets) { ws } }
+    }
+    // Opening the card mid-warm-up (say, after the app restarted): carry on with the next warm-up set.
+    val pendingWarm = warmPlan.getOrNull(sets.count { it.warmup })
+        ?.takeIf { sets.isNotEmpty() && sets.none { !it.warmup } }
     var weight by remember(entry.id) {
         mutableStateOf(
-            next?.weight?.let(::shown)
+            pendingWarm?.weight?.let(::shown)
+                ?: next?.weight?.let(::shown)
                 ?: logged?.let { shown(Calc.convert(it.weight, it.unit, unit)) }
                 ?: suggestion?.weight?.let(::shown)
                 ?: prior?.takeIf { suggestion == null }?.let { shown(Calc.convert(it.weight, it.unit, unit)) }
@@ -509,10 +554,10 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
         )
     }
     var reps by remember(entry.id) {
-        mutableStateOf((next?.reps ?: logged?.reps ?: suggestion?.reps ?: prior?.reps)?.toString() ?: "")
+        mutableStateOf((pendingWarm?.reps ?: next?.reps ?: logged?.reps ?: suggestion?.reps ?: prior?.reps)?.toString() ?: "")
     }
     var rpe by remember(entry.id) { mutableStateOf<Double?>(null) }
-    var warmup by remember(entry.id) { mutableStateOf(false) }
+    var warmup by remember(entry.id) { mutableStateOf(pendingWarm != null) }
     var setNote by remember(entry.id) { mutableStateOf("") }
     var feel by remember(entry.id) { mutableIntStateOf(entry.feel) }
     var note by remember(entry.id) { mutableStateOf(entry.note) }
@@ -520,6 +565,8 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
     var menu by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     var reviewing by remember { mutableStateOf(false) }
+    // Once every planned set is done the card folds down to its sets and rating; "Extra set" opens it again.
+    var extra by remember(entry.id) { mutableStateOf(false) }
     // The set just logged: highlights its row and turns the button into a confirmation for 2 s.
     var justLogged by remember { mutableStateOf<Pair<Long, String>?>(null) }
     LaunchedEffect(justLogged) {
@@ -563,9 +610,20 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                 }
             }
 
-            if (lastPain != null) PainBox(lastPain)
-            if (target != null && suggestion != null) CoachBox(target, suggestion, unit)
-            if (last != null) LastTimeLine(last, unit)
+            val compact = target != null && workingDone >= target.sets && !extra && justLogged == null
+            if (!compact) {
+                if (lastPain != null) PainBox(lastPain)
+                if (target != null && suggestion != null) CoachBox(target, suggestion, unit)
+                if (last != null) LastTimeLine(last, unit)
+                if (warmPlan.isNotEmpty() && workingDone == 0) {
+                    WarmupRow(warmPlan, sets.count { it.warmup }, kind, unit, lastPain) { ws ->
+                        weight = shown(ws.weight)
+                        reps = ws.reps.toString()
+                        rpe = null
+                        warmup = true
+                    }
+                }
+            }
 
             var working = 0
             sets.forEach { s ->
@@ -580,80 +638,92 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                 ) { editing = s }
             }
 
-            if (next != null) NextSetBox(next, unit)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                NumberField(
-                    weight, { weight = it }, weightLabel(kind), Calc.increment(kind, unit), decimal = true,
-                    modifier = Modifier.weight(1.25f), suffix = unit,
-                )
-                NumberField(reps, { reps = it }, "Reps", 1.0, decimal = false, modifier = Modifier.weight(1f))
-            }
-            EffortPicker(rpe) { rpe = it }
-            val bar = if (kind == Kind.BARBELL) Prefs.bar else 0.0
-            if ((kind == Kind.BARBELL || kind.plateLoaded) && w != null && w > bar) {
-                val sides = if (kind == Kind.PLATES_ONE) 1 else 2
-                val p = Calc.plates(w, bar, Prefs.plates, sides)
-                Text(
-                    (if (sides == 1) "Load: " else "Per side: ") + Calc.plateText(p.perSide) +
-                        if (p.leftover > 0) "  (${Calc.fmt(p.leftover)} short)" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            OutlinedTextField(
-                value = setNote,
-                onValueChange = { setNote = it },
-                label = { Text("Note for this set (optional)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(8.dp)).clickable { warmup = !warmup }.padding(end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = warmup, onCheckedChange = { warmup = it })
-                    Text("Warm-up")
+            if (compact) {
+                TextButton(onClick = { extra = true }) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Extra set")
                 }
-                Spacer(Modifier.weight(1f))
-                val confirmed = justLogged
-                Button(
-                    enabled = canLog || confirmed != null,
-                    colors = if (confirmed != null) {
-                        ButtonDefaults.buttonColors(containerColor = Good, contentColor = OnGood)
-                    } else {
-                        ButtonDefaults.buttonColors()
-                    },
-                    onClick = {
-                        if (confirmed != null || !canLog) return@Button
-                        val id = db.addSet(entry.id, w!!, unit, r!!, rpe, warmup, setNote)
-                        if (!warmup && Prefs.autoTimer) RestTimer.start(ctx, target?.rest ?: Prefs.restSeconds)
-                        justLogged = id to if (warmup) "Warm-up logged" else "Set ${workingDone + 1} logged"
-                        view.performHapticFeedback(
-                            if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
-                        )
-                        focus.clearFocus()
-                        // Fresh inputs for the next set: adjusted from this set's effort (before the first
-                        // working set, the coach's numbers), no RPE, not a warm-up, no note.
-                        val nx = Calc.nextSet(target, db.sets(entry.id), kind, unit, Prefs.useRir, deload)
-                        weight = (nx?.weight ?: suggestion?.weight)?.let(::shown) ?: shown(w)
-                        reps = (nx?.reps ?: suggestion?.reps ?: r).toString()
-                        rpe = null
-                        warmup = false
-                        setNote = ""
-                        store.changed()
-                    },
-                ) {
-                    if (confirmed != null) {
-                        Icon(Icons.Filled.Check, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(confirmed.second)
-                    } else {
-                        Text("Log set")
+            } else {
+                if (next != null) NextSetBox(next, unit)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        weight, { weight = it }, weightLabel(kind), Calc.increment(kind, unit), decimal = true,
+                        modifier = Modifier.weight(1.25f), suffix = unit,
+                    )
+                    NumberField(reps, { reps = it }, "Reps", 1.0, decimal = false, modifier = Modifier.weight(1f))
+                }
+                EffortPicker(rpe) { rpe = it }
+                val bar = if (kind == Kind.BARBELL) Prefs.bar else 0.0
+                if ((kind == Kind.BARBELL || kind.plateLoaded) && w != null && w > bar) {
+                    val sides = if (kind == Kind.PLATES_ONE) 1 else 2
+                    val p = Calc.plates(w, bar, Prefs.plates, sides)
+                    Text(
+                        (if (sides == 1) "Load: " else "Per side: ") + Calc.plateText(p.perSide) +
+                            if (p.leftover > 0) "  (${Calc.fmt(p.leftover)} short)" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedTextField(
+                    value = setNote,
+                    onValueChange = { setNote = it },
+                    label = { Text("Note for this set (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(8.dp)).clickable { warmup = !warmup }.padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = warmup, onCheckedChange = { warmup = it })
+                        Text("Warm-up")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val confirmed = justLogged
+                    Button(
+                        enabled = canLog || confirmed != null,
+                        colors = if (confirmed != null) {
+                            ButtonDefaults.buttonColors(containerColor = Good, contentColor = OnGood)
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        onClick = {
+                            if (confirmed != null || !canLog) return@Button
+                            val id = db.addSet(entry.id, w!!, unit, r!!, rpe, warmup, setNote)
+                            if (!warmup && Prefs.autoTimer) RestTimer.start(ctx, target?.rest ?: Prefs.restSeconds)
+                            justLogged = id to if (warmup) "Warm-up logged" else "Set ${workingDone + 1} logged"
+                            view.performHapticFeedback(
+                                if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY
+                            )
+                            focus.clearFocus()
+                            // Fresh inputs for the next set: adjusted from this set's effort (before the first
+                            // working set, the coach's numbers), no RPE, not a warm-up, no note.
+                            val now = db.sets(entry.id)
+                            val nx = Calc.nextSet(target, now, kind, unit, Prefs.useRir, deload)
+                            // Mid warm-up: line up the next warm-up set. Otherwise the working set.
+                            val nextWarm = warmPlan.getOrNull(now.count { it.warmup })
+                                ?.takeIf { warmup && now.none { !it.warmup } }
+                            weight = (nextWarm?.weight ?: nx?.weight ?: suggestion?.weight)?.let(::shown) ?: shown(w)
+                            reps = (nextWarm?.reps ?: nx?.reps ?: suggestion?.reps ?: r).toString()
+                            rpe = null
+                            warmup = nextWarm != null
+                            setNote = ""
+                            store.changed()
+                        },
+                    ) {
+                        if (confirmed != null) {
+                            Icon(Icons.Filled.Check, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(confirmed.second)
+                        } else {
+                            Text("Log set")
+                        }
                     }
                 }
-            }
 
+            }
             HorizontalDivider()
             Text("How did it feel?", style = MaterialTheme.typography.labelLarge)
             Row(
@@ -741,6 +811,40 @@ private fun blockStartSuggestion(entry: Entry, last: LastTime?, startedAt: Long,
     if (start.bodyweight) return Suggestion(0.0, (target.repMin + target.repMax) / 2, why)
     val e1 = Calc.convert(start.e1rm ?: return null, start.unit, unit)
     return BlockStart.prescribe(e1, target, entry.kind, unit, why)
+}
+
+/** The suggested warm-up as tappable sets: done ones are ticked, tapping fills the inputs. */
+@Composable
+private fun WarmupRow(plan: List<Calc.WarmSet>, done: Int, kind: Kind, unit: String, pain: Notes.Pain?, onPick: (Calc.WarmSet) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "Suggested warm-up · ${plan.size} sets",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            plan.forEachIndexed { i, ws ->
+                val load = when {
+                    ws.weight == 0.0 -> "Empty"
+                    kind == Kind.BARBELL && ws.weight == Prefs.bar -> "Bar"
+                    else -> Calc.fmt(ws.weight)
+                }
+                FilterChip(
+                    selected = i < done,
+                    onClick = { onPick(ws) },
+                    label = { Text("$load × ${ws.reps}") },
+                    leadingIcon = if (i < done) ({ Icon(Icons.Filled.Check, contentDescription = "Done", modifier = Modifier.size(16.dp)) }) else null,
+                )
+            }
+        }
+        Text(
+            "Tap a set to fill it in. About a minute's rest between; reps drop as the weight climbs, " +
+                "so the work sets get your energy." +
+                (pain?.takeIf { it.course == Notes.PainCourse.WARMED_OUT }?.bodyPart?.let { " One extra light set for the $it." } ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 /** A heads-up about pain noted last session of this lift. */

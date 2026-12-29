@@ -478,10 +478,7 @@ fun SettingsScreen(store: Store) {
                 Text("Start after each working set", modifier = Modifier.weight(1f))
                 Switch(checked = Prefs.autoTimer, onCheckedChange = { Prefs.updateAutoTimer(it) })
             }
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(60, 90, 120, 180, 240, 300, 420).forEach { s ->
                     FilterChip(
                         selected = Prefs.restSeconds == s,
