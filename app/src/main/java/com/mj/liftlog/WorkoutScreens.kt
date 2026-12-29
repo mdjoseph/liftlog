@@ -557,6 +557,15 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
         mutableStateOf((pendingWarm?.reps ?: next?.reps ?: logged?.reps ?: suggestion?.reps ?: prior?.reps)?.toString() ?: "")
     }
     var rpe by remember(entry.id) { mutableStateOf<Double?>(null) }
+    // Whatever barbell weight gets lined up here (not just what the card opens with) is what the
+    // Plates tab opens on.
+    if (kind == Kind.BARBELL) {
+        var opened by remember(entry.id) { mutableStateOf(false) }
+        LaunchedEffect(weight) {
+            if (opened) weight.toDoubleOrNull()?.let { PlateHint.set(it, unit, entry.exerciseName) }
+            opened = true
+        }
+    }
     var warmup by remember(entry.id) { mutableStateOf(pendingWarm != null) }
     var setNote by remember(entry.id) { mutableStateOf("") }
     var feel by remember(entry.id) { mutableIntStateOf(entry.feel) }
@@ -706,6 +715,7 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                             val nextWarm = warmPlan.getOrNull(now.count { it.warmup })
                                 ?.takeIf { warmup && now.none { !it.warmup } }
                             weight = (nextWarm?.weight ?: nx?.weight ?: suggestion?.weight)?.let(::shown) ?: shown(w)
+                        if (kind == Kind.BARBELL) weight.toDoubleOrNull()?.let { PlateHint.set(it, unit, entry.exerciseName) }
                             reps = (nextWarm?.reps ?: nx?.reps ?: suggestion?.reps ?: r).toString()
                             rpe = null
                             warmup = nextWarm != null

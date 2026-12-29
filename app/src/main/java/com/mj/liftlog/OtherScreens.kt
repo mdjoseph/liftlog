@@ -356,6 +356,29 @@ private fun nearest(points: List<TrendPoint>, px: Float, width: Float, t0: Long,
 
 // ---------- Plate calculator ----------
 
+/**
+ * The barbell weight last lined up in a workout (typed, stepped, tapped or filled in after a set),
+ * so the Plates tab opens on it. Kept for 3 hours; in-memory only.
+ */
+object PlateHint {
+    private var weight: Double? = null
+    private var unit = "lb"
+    var exercise: String = ""
+        private set
+    private var at = 0L
+
+    fun set(w: Double, unit: String, exercise: String) {
+        if (w <= 0) return
+        weight = w; this.unit = unit; this.exercise = exercise; at = System.currentTimeMillis()
+    }
+
+    fun get(unit: String): Double? {
+        val w = weight ?: return null
+        if (System.currentTimeMillis() - at > 3 * 3_600_000L) return null
+        return Calc.roundTo(Calc.convert(w, this.unit, unit), if (unit == "kg") 0.5 else 1.0)
+    }
+}
+
 private val PlateColors = listOf(
     Color(0xFFD83A34), Color(0xFF2F6FD6), Color(0xFFE8C21F), Color(0xFF3E9E4E),
     Color(0xFFEDEDED), Color(0xFF3A3A3A), Color(0xFFA8A8A8), Color(0xFF6E6E6E),
@@ -364,7 +387,8 @@ private val PlateColors = listOf(
 @Composable
 fun PlatesScreen() {
     val unit = Prefs.unit
-    var target by remember(unit) { mutableStateOf("") }
+    val hint = remember(unit) { PlateHint.get(unit) }
+    var target by remember(unit) { mutableStateOf(hint?.let { Calc.fmt(it) } ?: "") }
     var bar by remember(unit) { mutableStateOf(Calc.fmt(Prefs.bar)) }
     val t = target.toDoubleOrNull()
     val b = bar.toDoubleOrNull() ?: Prefs.bar
@@ -375,6 +399,13 @@ fun PlatesScreen() {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         NumberField(target, { target = it }, "Target weight ($unit)", Prefs.step, decimal = true, modifier = Modifier.fillMaxWidth())
+        if (hint != null && target == Calc.fmt(hint)) {
+            Text(
+                "Your next ${PlateHint.exercise} set, from the workout.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         NumberField(bar, { bar = it }, "Bar ($unit)", Prefs.step, decimal = true, modifier = Modifier.fillMaxWidth())
 
         if (t != null) {
