@@ -37,8 +37,8 @@ object AiCoach {
      * Writes the summary for [prompt], reporting progress through [onState].
      * The model is only downloaded when [allowDownload] is true (the user tapped the button).
      */
-    suspend fun run(task: AiPrompt.Task, allowDownload: Boolean, onState: (State) -> Unit) {
-        cache[key(task)]?.let { onState(State.Done(it)); return }
+    suspend fun run(task: AiPrompt.Task, allowDownload: Boolean, fresh: Boolean = false, onState: (State) -> Unit) {
+        if (!fresh) cache[key(task)]?.let { onState(State.Done(it)); return }
         onState(State.Checking)
         val model = try {
             Generation.getClient()

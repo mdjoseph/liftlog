@@ -73,10 +73,21 @@ fun ReviewScreen(store: Store, workoutId: Long) {
             }
         }
         item(key = "ai") {
+            // A finished workout keeps its AI take, so History shows the same advice later.
+            // Mid-workout ("so far") takes aren't kept: the finished review replaces them.
+            val finished = input.finishedAt != null
+            val saved = remember(store.version, workoutId) { if (finished) store.db.aiReview(workoutId) else null }
             AiCard(
                 task = remember(input, result) { AiPrompt.workoutTask(input, result) },
                 intro = "A plain-language summary of this review, plus anything in your notes the rules missed.",
                 listTitle = "From your notes",
+                saved = saved,
+                onResult = { parts ->
+                    if (finished) {
+                        store.db.saveAiReview(workoutId, parts)
+                        store.changed()
+                    }
+                },
             )
         }
         items(result.exercises, key = { it.name }) { ex -> ExerciseReviewCard(ex) }

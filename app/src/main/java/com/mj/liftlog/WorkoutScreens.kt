@@ -345,7 +345,39 @@ fun WorkoutSummaryCard(w: WorkoutSummary, onClick: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text("${w.workingSets} working sets", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${w.workingSets} working sets", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                if (w.hasAi) {
+                    Text("AI take saved", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+/** A finished workout's saved AI coach take, at the top of the workout in History. */
+@Composable
+private fun SavedAiCard(saved: Db.SavedAi, onOpenReview: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("AI coach take", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(Fmt.date(saved.createdAt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(saved.parts.summary, style = MaterialTheme.typography.bodyLarge)
+            if (saved.parts.missed.isNotEmpty()) {
+                Text("From your notes", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                saved.parts.missed.forEach { line ->
+                    Row {
+                        Text("•", fontWeight = FontWeight.Bold, modifier = Modifier.width(22.dp))
+                        Text(line, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+            TextButton(onClick = onOpenReview) { Text("Full review") }
         }
     }
 }
@@ -361,6 +393,7 @@ fun WorkoutEditor(
     val db = store.db
     val workout = remember(store.version, workoutId) { db.workout(workoutId) } ?: return
     val entries = remember(store.version, workoutId) { db.entries(workoutId) }
+    val savedAi = remember(store.version, workoutId, isActive) { if (isActive) null else db.aiReview(workoutId) }
     var picking by remember { mutableStateOf(false) }
     var confirmFinish by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -402,6 +435,7 @@ fun WorkoutEditor(
             }
         }
         item(key = "header") { WorkoutHeader(store, workout) }
+        if (savedAi != null) item(key = "ai") { SavedAiCard(savedAi) { openReview(workoutId) } }
         items(entries, key = { it.id }) { e -> ExerciseCard(store, e, workout.startedAt, workout.deload) }
         item(key = "add") {
             OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth().height(56.dp)) {

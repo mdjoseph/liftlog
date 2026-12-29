@@ -16,6 +16,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,22 +32,55 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Gemini Nano's plain-language take, shown above the rule-based findings it was given. */
+/**
+ * Gemini Nano's plain-language take, shown above the rule-based findings it was given.
+ * [saved] is a take written earlier and kept with the workout: it's shown as-is (no new run),
+ * with a Rewrite button. [onResult] gets only newly written takes.
+ */
 @Composable
-fun AiCard(task: AiPrompt.Task, intro: String, listTitle: String, onResult: (AiPrompt.Parts) -> Unit = {}) {
+fun AiCard(
+    task: AiPrompt.Task,
+    intro: String,
+    listTitle: String,
+    saved: Db.SavedAi? = null,
+    onResult: (AiPrompt.Parts) -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
-    var state by remember(task) {
-        mutableStateOf(AiCoach.cached(task)?.let { AiCoach.State.Done(it) } ?: AiCoach.State.Idle)
+    var savedAt by remember(task, saved) { mutableStateOf(saved?.createdAt) }
+    var state by remember(task, saved) {
+        mutableStateOf(
+            saved?.let { AiCoach.State.Done(it.parts) }
+                ?: AiCoach.cached(task)?.let { AiCoach.State.Done(it) }
+                ?: AiCoach.State.Idle
+        )
     }
     var job by remember { mutableStateOf<Job?>(null) }
-    fun start(allowDownload: Boolean) {
+    var rewriteError by remember(task, saved) { mutableStateOf<String?>(null) }
+    fun start(allowDownload: Boolean, fresh: Boolean = false) {
         job?.cancel()
-        job = scope.launch { AiCoach.run(task, allowDownload) { state = it } }
+        savedAt = null
+        rewriteError = null
+        job = scope.launch {
+            AiCoach.run(task, allowDownload, fresh) { st ->
+                // A rewrite that can't run keeps the saved take on screen.
+                val why = (st as? AiCoach.State.Unavailable)?.why ?: (st as? AiCoach.State.Failed)?.why
+                if (saved != null && why != null) {
+                    state = AiCoach.State.Done(saved.parts)
+                    savedAt = saved.createdAt
+                    rewriteError = "Couldn't rewrite it: $why"
+                } else {
+                    state = st
+                }
+            }
+        }
     }
-    LaunchedEffect(task) {
+    LaunchedEffect(task, saved) {
         if (state is AiCoach.State.Idle && Prefs.aiAuto) AiCoach.run(task, allowDownload = false) { state = it }
     }
-    LaunchedEffect(state) { (state as? AiCoach.State.Done)?.let { onResult(it.parts) } }
+    LaunchedEffect(state) {
+        val done = state as? AiCoach.State.Done ?: return@LaunchedEffect
+        if (savedAt == null) onResult(done.parts)
+    }
     // Phones without on-device AI just don't show the card after the first check.
     if (state is AiCoach.State.Unavailable && !Prefs.aiAuto) return
 
@@ -102,6 +136,14 @@ fun AiCard(task: AiPrompt.Task, intro: String, listTitle: String, onResult: (AiP
                     Text("Written on your phone by Gemini Nano; nothing leaves the device. AI can get things wrong: " +
                         "everything else on this page comes from the rules.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    rewriteError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = WarnAmber) }
+                    savedAt?.let { at ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Saved ${Fmt.dateTime(at)}", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { start(allowDownload = false, fresh = true) }) { Text("Rewrite") }
+                        }
+                    }
                 }
             }
         }

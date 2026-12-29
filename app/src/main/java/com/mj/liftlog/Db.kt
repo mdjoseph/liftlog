@@ -65,6 +65,8 @@ data class WorkoutSummary(
     /** When the last set was logged, for a sane length when Finish was tapped hours later. */
     val lastSetAt: Long? = null,
     val firstSetAt: Long? = null,
+    /** An AI coach take is saved for this workout. */
+    val hasAi: Boolean = false,
 )
 
 /** One exercise within a workout: holds the "how did it feel" rating and notes. */
@@ -176,7 +178,7 @@ private fun readSet(c: Cursor, o: Int = 0) = LiftSet(
     note = c.getString(o + 8) ?: "",
 )
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db", null, 5) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db", null, 6) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
@@ -228,6 +230,19 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
         upgradeTo2(db)
         upgradeTo3(db)
         upgradeTo4(db)
+        upgradeTo6(db)
+    }
+
+    /** Version 6: the AI coach's take on each finished workout, kept so History can show it later. */
+    private fun upgradeTo6(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE ai_review(
+                workout_id INTEGER PRIMARY KEY REFERENCES workout(id) ON DELETE CASCADE,
+                summary TEXT NOT NULL,
+                missed TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL
+            )"""
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -235,6 +250,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
         if (oldVersion < 3) upgradeTo3(db)
         if (oldVersion < 4) upgradeTo4(db)
         if (oldVersion < 5) db.execSQL("ALTER TABLE lift_set ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        if (oldVersion < 6) upgradeTo6(db)
     }
 
     /** Version 4: each workout remembers its training-block week and whether it was a deload. */
@@ -574,6 +590,23 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
         "SELECT MAX(s.created_at) FROM lift_set s JOIN entry e ON e.id=s.entry_id WHERE e.workout_id=?", workoutId,
     ) { if (it.isNull(0)) null else it.getLong(0) }.firstOrNull()
 
+    // ---- saved AI coach takes ----
+
+    data class SavedAi(val parts: AiPrompt.Parts, val createdAt: Long)
+
+    fun aiReview(workoutId: Long): SavedAi? =
+        query("SELECT summary, missed, created_at FROM ai_review WHERE workout_id=?", workoutId) { c ->
+            val arr = runCatching { org.json.JSONArray(c.getString(1)) }.getOrNull()
+            val missed = if (arr == null) emptyList() else List(arr.length()) { arr.getString(it) }
+            SavedAi(AiPrompt.Parts(c.getString(0), missed), c.getLong(2))
+        }.firstOrNull()
+
+    fun saveAiReview(workoutId: Long, parts: AiPrompt.Parts, at: Long = System.currentTimeMillis()) =
+        exec(
+            "INSERT OR REPLACE INTO ai_review(workout_id, summary, missed, created_at) VALUES(?,?,?,?)",
+            workoutId, parts.summary, org.json.JSONArray(parts.missed).toString(), at,
+        )
+
     fun deleteWorkout(id: Long) = exec("DELETE FROM workout WHERE id=?", id)
 
     fun updateWorkout(id: Long, note: String, bodyweight: Double?) =
@@ -603,7 +636,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                   WHERE e.workout_id=w.id AND s.warmup=0),
                  w.title,
                  (SELECT MAX(s.created_at) FROM lift_set s JOIN entry e ON e.id=s.entry_id WHERE e.workout_id=w.id),
-                 (SELECT MIN(s.created_at) FROM lift_set s JOIN entry e ON e.id=s.entry_id WHERE e.workout_id=w.id)
+                 (SELECT MIN(s.created_at) FROM lift_set s JOIN entry e ON e.id=s.entry_id WHERE e.workout_id=w.id),
+                 EXISTS(SELECT 1 FROM ai_review a WHERE a.workout_id=w.id)
                FROM workout w ORDER BY w.started_at DESC"""
         ) { c ->
             WorkoutSummary(
@@ -615,6 +649,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                 title = c.getString(4),
                 lastSetAt = if (c.isNull(5)) null else c.getLong(5),
                 firstSetAt = if (c.isNull(6)) null else c.getLong(6),
+                hasAi = c.getInt(7) == 1,
             )
         }
         return rows.map { w -> w.copy(exercises = entries(w.id).joinToString(", ") { it.exerciseName }) }
