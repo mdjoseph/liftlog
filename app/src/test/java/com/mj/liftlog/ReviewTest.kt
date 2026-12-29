@@ -11,7 +11,7 @@ class NotesTest {
 
     @Test fun painWithBodyPart() {
         val hit = Notes.parse("Left knee pain on the last rep").single { it.tag == Notes.Tag.PAIN }
-        assertEquals("knee", hit.bodyPart)
+        assertEquals("left knee", hit.bodyPart)
     }
 
     @Test fun negatedPainIsIgnored() {
@@ -151,7 +151,7 @@ class NoteContextTest {
     @Test fun painQuotesItsClause() {
         val hit = Notes.parse("Left shoulder pain on the last set, elbows flared").single { it.tag == Notes.Tag.PAIN }
         assertEquals("Left shoulder pain on the last set", hit.context)
-        assertEquals("shoulder", hit.bodyPart)
+        assertEquals("left shoulder", hit.bodyPart)
     }
 }
 
@@ -176,7 +176,7 @@ class AiPromptTest {
         assertTrue(p.contains("Rated: Rough"))
         assertTrue(p.contains("felt a twinge in my pec"))
         assertTrue(p.contains("Session note: \"slept 5 hours\""))
-        assertTrue(p.contains("- Pain noted (shoulder)"))
+        assertTrue(p.contains("- Pain noted (left shoulder)"))
         assertTrue(p.contains(AiPrompt.MISSED_HEADER))
     }
 

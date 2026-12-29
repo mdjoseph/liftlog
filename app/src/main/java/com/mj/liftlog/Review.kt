@@ -59,7 +59,7 @@ object Notes {
     )
 
     private val bodyPart = Regex(
-        "\\b(knees?|lower back|low back|back|hips?|shoulders?|elbows?|wrists?|neck|hamstrings?|hammys?|groin|ankles?|pecs?|chest|biceps?|triceps?|quads?|glutes?|forearms?|si joint|rotator cuff|traps?|lats?|abs|core)\\b",
+        "\\b(?:(?:left|right) )?(knees?|lower back|low back|back|hips?|shoulders?|elbows?|wrists?|neck|hamstrings?|hammys?|groin|ankles?|pecs?|chest|biceps?|triceps?|quads?|glutes?|forearms?|si joint|rotator cuff|traps?|lats?|abs|core)\\b",
         RegexOption.IGNORE_CASE,
     )
 
@@ -100,6 +100,94 @@ object Notes {
         val after = text.substring(range.last + 1).trimStart().lowercase()
         return after.startsWith("free") || after.startsWith("-free")
     }
+
+    // ---- how pain went over a session ----
+
+    enum class PainCourse {
+        /** Early sets only, and later working sets had no pain: likely needed more warm-up. */
+        WARMED_OUT,
+        /** Still there on the last set done (or nothing was done after it). */
+        PERSISTED,
+        /** Mentioned in the lift's overall note, with no way to tell which sets. */
+        UNCLEAR,
+    }
+
+    data class Pain(
+        val course: PainCourse,
+        /** "right knee", "knee", or null when no body part was named. */
+        val bodyPart: String?,
+        /** Set labels: where it showed up, the first set without it, the last set with it. */
+        val from: String? = null,
+        val goneBy: String? = null,
+        val lastWith: String? = null,
+        val quote: String,
+    ) {
+        private val what get() = bodyPart?.let { "$it pain" } ?: "pain"
+        private val whatCap get() = what.replaceFirstChar { it.uppercase() }
+
+        /** "Right knee pain on set 1, gone by set 2" */
+        val summary: String get() = when (course) {
+            PainCourse.WARMED_OUT -> if (from != null) "$whatCap on $from, gone by $goneBy" else "$whatCap early on that eased off (\"$quote\")"
+            PainCourse.PERSISTED -> when {
+                lastWith == null -> "$whatCap at the end (\"$quote\")"
+                from == lastWith -> "$whatCap on $lastWith, with no pain-free set after it"
+                else -> "$whatCap from $from, still there on $lastWith"
+            }
+            PainCourse.UNCLEAR -> "$whatCap: \"$quote\""
+        }
+
+        /** The heads-up for the next session of this lift. */
+        val nextSession: String get() = when (course) {
+            PainCourse.WARMED_OUT -> "Last time: ${summary.replaceFirstChar { it.lowercase() }}. Warm ${bodyPart?.let { "the $it" } ?: "up"} well before your working sets, and back off if it lingers this time."
+            PainCourse.PERSISTED -> "Last time: ${summary.replaceFirstChar { it.lowercase() }}. The coach won't add weight today. Go lighter or stop if it comes back."
+            PainCourse.UNCLEAR -> "Last time you noted ${summary.replaceFirstChar { it.lowercase() }}. Warm up well and go lighter if it comes back."
+        }
+    }
+
+    private val setLine = Regex("^(Set \\d+|Warm-up): ")
+    private val easedOff = Regex(
+        "\\b(went away|goes away|gone|faded|eased( off)?|settled|fine after|was fine|felt fine|fine (the|for the) rest|loosened up|warmed (up|out|into it)|only (on |in )?(the )?(first|1st|warm))",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val atTheEnd = Regex(
+        "\\b((last|final) (set|rep|reps|few reps)|by the end|at the end|end of|every set|all sets|whole (time|session)|got worse|getting worse)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * How pain went over one session of a lift. With set notes, pain on early sets that the later
+     * working sets don't mention counts as warmed out; pain on the last set done counts as
+     * persisting. Pain in the lift's overall note alone is unclear unless the note says it eased.
+     * [note] may be the merged note from notesWithSets(); its "Set n:" lines are ignored here.
+     */
+    fun pain(note: String, sets: List<LiftSet>): Pain? {
+        var working = 0
+        val labelled = sets.map { s -> (if (s.warmup) "a warm-up set" else "set ${++working}") to s }
+        val painAt = labelled.indices.mapNotNull { i -> parse(labelled[i].second.note).firstOrNull { it.tag == Tag.PAIN }?.let { i to it } }
+        if (painAt.isNotEmpty()) {
+            val (first, hit) = painAt.first()
+            val last = painAt.last().first
+            val part = painAt.firstNotNullOfOrNull { it.second.bodyPart }
+            val laterWorking = labelled.drop(last + 1).filter { !it.second.warmup }
+            return if (laterWorking.isNotEmpty()) {
+                Pain(PainCourse.WARMED_OUT, part, labelled[first].first, laterWorking.first().first, labelled[last].first, hit.context)
+            } else {
+                Pain(PainCourse.PERSISTED, part, labelled[first].first, null, labelled[last].first, hit.context)
+            }
+        }
+        val overall = note.lines().filterNot { setLine.containsMatchIn(it) }.joinToString("\n")
+        val hit = parse(overall).firstOrNull { it.tag == Tag.PAIN } ?: return null
+        val course = when {
+            easedOff.containsMatchIn(overall) -> PainCourse.WARMED_OUT
+            atTheEnd.containsMatchIn(overall) -> PainCourse.PERSISTED
+            else -> PainCourse.UNCLEAR
+        }
+        return Pain(course, hit.bodyPart, quote = hit.context)
+    }
+
+    /** "right knee" and "knee" are the same joint for spotting repeats. */
+    fun samePart(a: String?, b: String?) = a == null || b == null || a.substringAfter(' ').let { it == b.substringAfter(' ') || a == b }
 
     /** The body part mentioned closest to a pain word, within the same sentence. */
     private fun nearestBodyPart(text: String, range: IntRange): String? {
@@ -328,7 +416,8 @@ object Review {
         // 7. What the notes say, checked against the numbers and the last few sessions.
         val hits = Notes.parse(e.note)
         val pastHits = e.previous.take(3).map { Notes.parse(it.note) }
-        f += noteFindings(hits, pastHits, null)
+        val pain = Notes.pain(e.note, e.sets)
+        f += noteFindings(hits, pastHits, null, pain)
         if (hits.any { it.tag == Notes.Tag.SLOW } && avgRpe != null && avgRpe <= 8.0) {
             f += Finding(Level.INFO, "Your note says the reps were slow, but you logged ${effort(avgRpe)}. Slow reps usually mean a higher RPE.")
         }
@@ -336,11 +425,11 @@ object Review {
             f += Finding(Level.INFO, "Your note says it moved fast, but you logged ${effort(avgRpe)}. Double-check how you rate effort.")
         }
 
-        return ExerciseReview(e.name, summary(ws, e.kind, unit, ::effort), f, nextTime(e, f, hits, s.deload, unit))
+        return ExerciseReview(e.name, summary(ws, e.kind, unit, ::effort), f, nextTime(e, f, hits, pain, s.deload, unit))
     }
 
     /** Findings from parsed notes. [past] holds earlier sessions' hits, newest first, to spot repeats. */
-    private fun noteFindings(hits: List<Notes.Hit>, past: List<List<Notes.Hit>>, prefix: String?): List<Finding> {
+    private fun noteFindings(hits: List<Notes.Hit>, past: List<List<Notes.Hit>>, prefix: String?, pain: Notes.Pain? = null): List<Finding> {
         val out = mutableListOf<Finding>()
         val lead = prefix?.let { "$it: " } ?: ""
         for (h in hits) {
@@ -348,9 +437,13 @@ object Review {
                 Notes.Tag.PAIN -> {
                     val where = h.bodyPart?.let { " ($it)" } ?: ""
                     val repeats = past.count { session ->
-                        session.any { it.tag == Notes.Tag.PAIN && (h.bodyPart == null || it.bodyPart == h.bodyPart) }
+                        session.any { it.tag == Notes.Tag.PAIN && Notes.samePart(h.bodyPart, it.bodyPart) }
                     }
-                    out += Finding(Level.WARN, "Pain noted$where: \"${h.context}\". Don't train through sharp or joint pain: lower the load, cut the range or swap the exercise until it settles.")
+                    out += if (pain?.course == Notes.PainCourse.WARMED_OUT) {
+                        Finding(Level.INFO, "Early pain that faded: ${pain.summary}. Likely needed a longer warm-up; you'll get a reminder next session.")
+                    } else {
+                        Finding(Level.WARN, "Pain noted$where: \"${h.context}\". Don't train through sharp or joint pain: lower the load, cut the range or swap the exercise until it settles.")
+                    }
                     if (repeats > 0) {
                         out += Finding(Level.WARN, "Pain$where also came up in $repeats of your last ${past.size} sessions of this lift. Consider swapping it or deloading, and get it checked if it keeps up.")
                     }
@@ -374,8 +467,9 @@ object Review {
         return out
     }
 
-    private fun nextTime(e: ExerciseInput, f: List<Finding>, hits: List<Notes.Hit>, deload: Boolean, unit: String): String? {
-        val pain = hits.any { it.tag == Notes.Tag.PAIN }
+    private fun nextTime(e: ExerciseInput, f: List<Finding>, hits: List<Notes.Hit>, painCourse: Notes.Pain?, deload: Boolean, unit: String): String? {
+        val warmedOut = painCourse?.course == Notes.PainCourse.WARMED_OUT
+        val pain = hits.any { it.tag == Notes.Tag.PAIN } && !warmedOut
         val form = hits.any { it.tag == Notes.Tag.FORM }
         val missed = hits.any { it.tag == Notes.Tag.MISSED }
         val overEffort = f.any { it.text.startsWith("Effort ran above target") }
@@ -384,7 +478,8 @@ object Review {
         val coach = e.next?.let { s ->
             s.weight?.let { w -> "${weightText(w, e.kind)} × ${s.reps}${if (e.kind == Kind.DUMBBELL && w > 0) " each" else ""}" }
         }
-        return when {
+        val warm = if (warmedOut) "Warm ${painCourse?.bodyPart?.let { "the $it" } ?: "up"} well first. " else ""
+        val main = when {
             pain -> "Go lighter or swap the exercise until the pain settles; don't chase the coach's number."
             deload -> "Back to normal training next week."
             missed || (overEffort && short) -> "Hold or drop the weight and own the rep range at the target effort." +
@@ -395,6 +490,7 @@ object Review {
             coach != null -> "Coach's call: $coach."
             else -> null
         }
+        return if (warm.isEmpty()) main else (warm + (main ?: "")).trim()
     }
 
     private fun weightText(w: Double, kind: Kind) = if (w == 0.0 && kind == Kind.BODYWEIGHT) "BW" else Calc.fmt(w)

@@ -166,6 +166,16 @@ object Calc {
         if (t != null && n >= t.sets) {
             return Suggestion(w, goalReps, "All ${t.sets} sets done. Repeat this if you want an extra set.")
         }
+        // Pain in the set notes: one set may just need warming up; two in a row is a reason to back off.
+        val painRun = work.reversed().takeWhile { set -> Notes.parse(set.note).any { it.tag == Notes.Tag.PAIN } }.size
+        if (painRun >= 2) {
+            if (w <= 0) return Suggestion(0.0, (s.reps - 2).coerceAtLeast(1), "Pain on your last $painRun sets. Cut the reps or stop this lift for today.")
+            val drop = roundTo(w * 0.9, increment(kind, unit)).coerceAtMost(w - increment(kind, unit)).coerceAtLeast(0.0)
+            return Suggestion(drop, goalReps, "Pain on your last $painRun sets. Drop to ${fmt(drop)} or stop this lift for today.")
+        }
+        if (painRun == 1) {
+            return Suggestion(w, goalReps, "Pain noted on set $n. Same weight to see if it warms out; drop it or stop if it's still there.")
+        }
         val rpe = s.rpe
         if (rpe == null) return Suggestion(w, goalReps, "$did. Log the effort and the next set adjusts to it.")
         if (t?.rir == null) return Suggestion(w, s.reps, "$did. Same again.")
@@ -205,6 +215,18 @@ object Calc {
         }
         val repsText = if (reps != s.reps) " for $reps reps" else ""
         return Suggestion(next, reps, "$did, $vsTarget. $change$repsText.")
+    }
+
+    /**
+     * Pain that was still there at the end of last session: don't add weight on top of it.
+     * Pain that faded after the first sets (or none) leaves the suggestion alone.
+     */
+    fun holdForPain(s: Suggestion, pain: Notes.Pain?, last: LastTime?, unit: String): Suggestion {
+        if (pain?.course != Notes.PainCourse.PERSISTED || s.weight == null || last == null) return s
+        val top = last.sets.filter { !it.warmup }.ifEmpty { last.sets }.maxOfOrNull { convert(it.weight, it.unit, unit) } ?: return s
+        if (s.weight <= top) return s
+        val where = pain.bodyPart?.let { "the $it" } ?: "the pain"
+        return s.copy(weight = top, why = "Held at last time's ${fmt(top)} because $where still hurt at the end of that session. " + s.why)
     }
 
     private fun effortClause(t: Target) = t.rir?.let { " at or under ${effortLabel(10 - it)}" } ?: ""

@@ -77,12 +77,22 @@ object BlockStart {
             val overshot = planned != null && rpes.isNotEmpty() && rpes.average() >= planned + 1.0
             val rough = recent.first().feel in 1..2
             val tired = overshot || rough
-            val factor = layoff(days) * if (tired) 0.975 else 1.0
+            // Pain still there at the end of the last session: start lighter. Pain that faded: just a reminder.
+            val pain = Notes.pain(recent.first().note, recent.first().sets)
+            val hurt = pain?.course == Notes.PainCourse.PERSISTED
+            val factor = layoff(days) * (if (tired) 0.975 else 1.0) * (if (hurt) 0.95 else 1.0)
 
+            val painNote = pain?.let {
+                when (it.course) {
+                    Notes.PainCourse.PERSISTED -> " ${it.summary} last time, so 5% lighter."
+                    Notes.PainCourse.WARMED_OUT -> " ${it.summary} last time: no cut, just warm up well."
+                    Notes.PainCourse.UNCLEAR -> " You noted ${it.summary.replaceFirstChar { c -> c.lowercase() }} last time: go easy if it's still there."
+                }
+            } ?: ""
             if (bodyweight) {
                 val reps = midReps(t1)
                 val easier = if (factor < 1.0) " Ease in: stop a rep or two short." else ""
-                val why = "Last done $ago.$easier"
+                val why = "Last done $ago.$easier$painNote"
                 return@map Lift(l.exerciseId, l.name, l.kind, null, true, why, Suggestion(0.0, reps, why))
             }
 
@@ -92,7 +102,7 @@ object BlockStart {
             parts += "Recent e1RM ${Calc.fmt(avg.roundToInt().toDouble())}" + if (best.size > 1) " (last ${best.size} sessions)" else ""
             parts += if (layoff(days) < 1.0) "last done $ago, so ${pct(layoff(days))} to ease back in" else "last done $ago"
             if (tired) parts += (if (overshot) "recent sets ran past target" else "last session felt ${FEELS[recent.first().feel - 1].lowercase()}") + ", 2.5% lighter"
-            val why = parts.joinToString(", ") + "."
+            val why = parts.joinToString(", ") + "." + painNote
             Lift(l.exerciseId, l.name, l.kind, e1, false, why, prescribe(e1, t1, l.kind, unit, why))
         }
 

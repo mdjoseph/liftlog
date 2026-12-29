@@ -8,6 +8,7 @@ A powerlifting training log and coach for Android, built with Kotlin, Jetpack Co
 - **Weekly plan**: a session for each training day, with sets × rep range, target effort and rest for each exercise.
 - **Coach**: plans each lift's first set from your last session, then suggests every next set from the effort of the one before (same again, a bump, a drop, or a back-off weight after a heavy single). Training blocks ramp effort week by week, ending in a deload; starting one sets week 1's weights from your recent sessions, easing off for time away and recent fatigue.
 - **PRs and e1RM**: rep maxes, a trend chart, a PR log, and an estimated total.
+- **Pain-aware**: pain noted on early sets that the later sets don't mention counts as warmed out (a reminder next session, nothing more); pain still there on the last set holds the weight next time and trims the block start; two painful sets in a row suggest dropping or stopping.
 - **Reviews**: rule-based reviews of the weekly plan (with an "Apply changes" checklist and Undo), of each workout including your notes, and of a single lift mid-workout. Unfinished work counts as progress until you finish.
 - **Optional AI summary**: written by Gemini Nano on the phone itself through ML Kit GenAI. Nothing leaves the device.
 - **Exercise swaps**: similar exercises for each one in the plan, filtered by the equipment you have.

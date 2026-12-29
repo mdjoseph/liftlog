@@ -485,9 +485,11 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
     val baseline = remember(store.version, entry.exerciseId, startedAt) {
         db.lastTime(entry.exerciseId, startedAt, skipDeload = true)
     }
+    // How pain went last time: faded after the first sets → a reminder; still there at the end → no added weight.
+    val lastPain = remember(last) { last?.let { Notes.pain(it.note, it.sets) } }
     val suggestion = remember(entry.id, baseline, last, unit) {
-        blockStartSuggestion(entry, last, startedAt, unit, deload)
-            ?: target?.let { Calc.suggest(it, baseline, kind, unit, deload) }
+        (blockStartSuggestion(entry, last, startedAt, unit, deload) ?: target?.let { Calc.suggest(it, baseline, kind, unit, deload) })
+            ?.let { Calc.holdForPain(it, lastPain, last, unit) }
     }
 
     // New-set inputs start from the last set logged here, else the coach's suggestion,
@@ -561,6 +563,7 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                 }
             }
 
+            if (lastPain != null) PainBox(lastPain)
             if (target != null && suggestion != null) CoachBox(target, suggestion, unit)
             if (last != null) LastTimeLine(last, unit)
 
@@ -738,6 +741,22 @@ private fun blockStartSuggestion(entry: Entry, last: LastTime?, startedAt: Long,
     if (start.bodyweight) return Suggestion(0.0, (target.repMin + target.repMax) / 2, why)
     val e1 = Calc.convert(start.e1rm ?: return null, start.unit, unit)
     return BlockStart.prescribe(e1, target, entry.kind, unit, why)
+}
+
+/** A heads-up about pain noted last session of this lift. */
+@Composable
+private fun PainBox(p: Notes.Pain) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF3A2E10))
+            .padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("⚠", color = PrGold, style = MaterialTheme.typography.titleMedium)
+        Text(p.nextSession, color = Color(0xFFFFE6A8), style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 /** What to load for the next set, and why, from the effort of the last one. */
