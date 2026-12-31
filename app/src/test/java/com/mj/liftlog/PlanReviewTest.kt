@@ -126,4 +126,27 @@ class PlanReviewTest {
         val parts = AiPrompt.parse("SUMMARY: Good base.\nSUGGESTIONS:\n- Add lat pulldowns 3 x 10 on Saturday.", AiPrompt.SUGGESTIONS_HEADER)
         assertEquals(listOf("Add lat pulldowns 3 x 10 on Saturday."), parts.missed)
     }
+
+    @Test fun askPromptCarriesThePlanTheQuestionAndEarlierTurns() {
+        val r = PlanReview.analyze(myPlan(), useRir = false)
+        val p = AiPrompt.buildAsk(
+            "Where can I fit in more arm work?", myPlan(), r, blockOn = false,
+            earlier = listOf(AiPrompt.Turn("Is my week balanced?", "Mostly; pulling is light.")),
+        )
+        assertTrue(p.contains("Monday - Squat: Squat 3 x 3-5 at RPE 8"))
+        assertTrue(p.contains("The athlete asks: \"Where can I fit in more arm work?\""))
+        assertTrue(p.contains("Athlete: Is my week balanced?"))
+        assertTrue(p.contains("Coach: Mostly; pulling is light."))
+        assertTrue(p, p.contains("Saturday") && p.contains("Estimated session lengths: ") && p.contains(" min"))
+        assertTrue(p.contains("ADD | <day>"))
+        // Plan review prompt is unchanged by the shared plan text.
+        assertTrue(AiPrompt.buildPlan(myPlan(), r, false).contains("3 to 5 lines"))
+    }
+
+    @Test fun askAnswerWithNoChange() {
+        val parts = AiPrompt.parse("SUMMARY: Your arms get enough.\nSUGGESTIONS:\n- Nothing to change.", AiPrompt.SUGGESTIONS_HEADER)
+        assertEquals("Your arms get enough.", parts.summary)
+        assertTrue(parts.missed.isEmpty())
+        assertTrue(parts.changes.isEmpty())
+    }
 }

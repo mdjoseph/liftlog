@@ -192,6 +192,7 @@ sealed interface Route {
     data object Plan : Route
     data class EditDay(val weekday: Int) : Route
     data object PlanReview : Route
+    data object AskCoach : Route
     data object History : Route
     data object Progress : Route
     data object Plates : Route
@@ -215,6 +216,7 @@ fun App(store: Store) {
             is Route.PastWorkout -> Route.History
             is Route.EditDay -> Route.Plan
             Route.PlanReview -> Route.Plan
+            Route.AskCoach -> Route.Plan
             is Route.WorkoutReview -> r.back
             else -> Route.Train
         }
@@ -226,6 +228,7 @@ fun App(store: Store) {
         Route.Plan -> "Weekly plan"
         is Route.EditDay -> "${WEEKDAYS[r.weekday - 1]} plan"
         Route.PlanReview -> "Plan review"
+        Route.AskCoach -> "Ask the coach"
         Route.History -> "History"
         Route.Progress -> "Progress & PRs"
         Route.Plates -> "Plate calculator"
@@ -239,7 +242,7 @@ fun App(store: Store) {
             TopAppBar(
                 title = { Text(title, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    if (route is Route.PastWorkout || route is Route.EditDay || route is Route.WorkoutReview || route == Route.PlanReview || route == Route.Settings) {
+                    if (route is Route.PastWorkout || route is Route.EditDay || route is Route.WorkoutReview || route == Route.PlanReview || route == Route.AskCoach || route == Route.Settings) {
                         IconButton(onClick = goBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
@@ -265,7 +268,7 @@ fun App(store: Store) {
                                 (route as? Route.WorkoutReview)?.back?.let { b ->
                                     r == b || (r == Route.History && b is Route.PastWorkout)
                                 } == true ||
-                                (r == Route.Plan && (route is Route.EditDay || route == Route.PlanReview)),
+                                (r == Route.Plan && (route is Route.EditDay || route == Route.PlanReview || route == Route.AskCoach)),
                             onClick = { route = r },
                             icon = { Icon(icon, contentDescription = null) },
                             label = { Text(label) },
@@ -291,8 +294,9 @@ fun App(store: Store) {
                         openPlan = { route = Route.Plan },
                         openReview = { route = Route.WorkoutReview(it, Route.Train) },
                     )
-                    Route.Plan -> PlanScreen(store, openReview = { route = Route.PlanReview }) { route = Route.EditDay(it) }
+                    Route.Plan -> PlanScreen(store, openReview = { route = Route.PlanReview }, openAsk = { route = Route.AskCoach }) { route = Route.EditDay(it) }
                     Route.PlanReview -> PlanReviewScreen(store)
+                    Route.AskCoach -> AskCoachScreen(store)
                     is Route.EditDay -> PlanDayEditor(store, r.weekday) { route = Route.Plan }
                     Route.History -> HistoryScreen(store) { id ->
                         route = if (id == store.db.activeWorkoutId()) Route.Train else Route.PastWorkout(id)

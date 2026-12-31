@@ -51,6 +51,66 @@ object AiPrompt {
         Task(PLAN_SYSTEM, buildPlan(days, r, blockOn, have), SUGGESTIONS_HEADER)
 
     fun buildPlan(days: List<PlanDay>, r: PlanReview.Result, blockOn: Boolean, have: Set<Alternatives.Gear> = Alternatives.Gear.ALL): String = buildString {
+        append(planContext(days, r, blockOn, have))
+        appendLine()
+        appendLine("Reply in exactly this format:")
+        appendLine("$SUMMARY_HEADER 2 to 4 sentences: what the plan does well and the single biggest thing to change.")
+        appendLine("$SUGGESTIONS_HEADER 3 to 5 lines, each starting with \"- \", each one concrete change (exercise, day, sets x reps).")
+        appendLine("Prefer the changes the rule-based findings point to; you may add one idea they don't cover.")
+        appendLine(PlanChanges.AI_FORMAT)
+    }
+
+    val ASK_SYSTEM = """
+        You are an experienced powerlifting coach answering the athlete's question about their weekly training plan.
+        The athlete is a powerlifter who follows evidence-based advice: enough weekly sets per muscle, working sets
+        close to failure measured with RPE, exercises with a good stimulus-to-fatigue ratio, and regular deloads.
+        Rules:
+        - Answer the question asked, using the plan given. Do not invent numbers about the athlete.
+        - Squat, bench press and deadlift stay the priority: don't suggest changes that would hurt them.
+        - When you suggest changes, be specific: name the exercise, the day, and sets x reps. Prefer days with time to spare.
+        - Only suggest exercises the athlete has the equipment for.
+        - If the question isn't about training, say briefly that you can only help with the training plan.
+        - Do not diagnose injuries; for pain, suggest backing off or swapping and seeing a professional if it persists.
+        - Do not quote or attribute advice to specific people.
+        - Plain, direct language. No markdown bold, no emojis.
+    """.trimIndent()
+
+    /** One earlier exchange, so follow-up questions ("what about Thursday?") make sense. */
+    data class Turn(val question: String, val answer: String)
+
+    /** A free-form question about the plan. [earlier]: the last few exchanges, oldest first. */
+    fun askTask(
+        question: String, days: List<PlanDay>, r: PlanReview.Result, blockOn: Boolean,
+        have: Set<Alternatives.Gear> = Alternatives.Gear.ALL, earlier: List<Turn> = emptyList(),
+    ) = Task(ASK_SYSTEM, buildAsk(question, days, r, blockOn, have, earlier), SUGGESTIONS_HEADER)
+
+    fun buildAsk(
+        question: String, days: List<PlanDay>, r: PlanReview.Result, blockOn: Boolean,
+        have: Set<Alternatives.Gear> = Alternatives.Gear.ALL, earlier: List<Turn> = emptyList(),
+    ): String = buildString {
+        append(planContext(days, r, blockOn, have))
+        appendLine("Estimated session lengths: " + r.days.joinToString { "${PlanReview.DAY_NAMES[it.weekday - 1]} ${it.summary.substringAfter("about ", "?")}" } + ".")
+        if (earlier.isNotEmpty()) {
+            appendLine()
+            appendLine("Earlier in this conversation:")
+            earlier.takeLast(MAX_TURNS).forEach { t ->
+                appendLine("Athlete: ${t.question.clip()}")
+                appendLine("Coach: ${t.answer.clip()}")
+            }
+        }
+        appendLine()
+        appendLine("The athlete asks: \"${question.trim().clip()}\"")
+        appendLine()
+        appendLine("Reply in exactly this format:")
+        appendLine("$SUMMARY_HEADER your answer in 2 to 5 sentences.")
+        appendLine("$SUGGESTIONS_HEADER if your answer involves changing the plan, 1 to 5 lines, each starting with \"- \", " +
+            "each one concrete change (exercise, day, sets x reps). If no change is needed, write \"- Nothing to change.\"")
+        appendLine(PlanChanges.AI_FORMAT)
+    }
+
+    const val MAX_TURNS = 2
+
+    private fun planContext(days: List<PlanDay>, r: PlanReview.Result, blockOn: Boolean, have: Set<Alternatives.Gear>): String = buildString {
         appendLine("Weekly plan (sets x reps at RPE, rest between sets):")
         for (wd in 1..7) {
             val d = days.firstOrNull { it.weekday == wd && it.items.isNotEmpty() }
@@ -77,12 +137,6 @@ object AiPrompt {
         (r.findings + r.days.flatMap { d -> d.findings.map { Review.Finding(it.level, "${PlanReview.DAY_NAMES[d.weekday - 1]}: ${it.text}") } } + r.swaps)
             .ifEmpty { listOf(Review.Finding(Review.Level.GOOD, "No problems found.")) }
             .forEach { appendLine("- ${it.text}") }
-        appendLine()
-        appendLine("Reply in exactly this format:")
-        appendLine("$SUMMARY_HEADER 2 to 4 sentences: what the plan does well and the single biggest thing to change.")
-        appendLine("$SUGGESTIONS_HEADER 3 to 5 lines, each starting with \"- \", each one concrete change (exercise, day, sets x reps).")
-        appendLine("Prefer the changes the rule-based findings point to; you may add one idea they don't cover.")
-        appendLine(PlanChanges.AI_FORMAT)
     }
 
     fun build(s: Review.SessionInput, r: Review.Result, liftOnly: Boolean = false): String = buildString {
@@ -129,7 +183,7 @@ object AiPrompt {
         val missed = if (at < 0) emptyList() else text.substring(at + listHeader.length, if (ch < 0) text.length else ch)
             .lines()
             .map { it.trim().removePrefix("-").removePrefix("•").removePrefix("*").trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("Nothing extra", ignoreCase = true) }
+            .filter { it.isNotEmpty() && !it.startsWith("Nothing extra", ignoreCase = true) && !it.startsWith("Nothing to change", ignoreCase = true) }
         return Parts(summaryPart, missed, changes)
     }
 

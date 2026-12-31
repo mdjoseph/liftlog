@@ -54,7 +54,7 @@ import androidx.compose.ui.unit.dp
 
 /** The week at a glance: tap a day to edit it. */
 @Composable
-fun PlanScreen(store: Store, openReview: () -> Unit, openDay: (Int) -> Unit) {
+fun PlanScreen(store: Store, openReview: () -> Unit, openAsk: () -> Unit = {}, openDay: (Int) -> Unit) {
     val all = remember(store.version) { store.db.planDays() }
     val plan = remember(all) { all.associateBy { it.weekday } }
     LazyColumn(
@@ -64,7 +64,10 @@ fun PlanScreen(store: Store, openReview: () -> Unit, openDay: (Int) -> Unit) {
     ) {
         item(key = "block") { BlockCard(store) }
         item(key = "review") {
-            Button(onClick = openReview, modifier = Modifier.fillMaxWidth()) { Text("Review my plan") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = openReview, modifier = Modifier.weight(1f)) { Text("Review my plan") }
+                OutlinedButton(onClick = openAsk, modifier = Modifier.weight(1f)) { Text("Ask the coach") }
+            }
         }
         if (PlanUndo.available(store)) {
             item(key = "undo") {

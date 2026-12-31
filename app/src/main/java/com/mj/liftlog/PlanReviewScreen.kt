@@ -145,13 +145,14 @@ fun PlanReviewScreen(store: Store) {
 
 /** The checklist: tick suggestions, apply them to the plan in one go, undo if needed. */
 @Composable
-private fun ApplyCard(
+fun ApplyCard(
     changes: List<PlanChanges.Change>,
     checked: SnapshotStateList<String>,
     rejected: Int,
     applied: Int?,
     onApply: () -> Unit,
     onUndo: () -> Unit,
+    adviceWhere: String = "the AI coach card",
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -203,7 +204,7 @@ private fun ApplyCard(
             if (rejected > 0) {
                 Text(
                     "$rejected AI idea${if (rejected == 1) "" else "s"} couldn't be turned into an exact change, so " +
-                        "${if (rejected == 1) "it stays" else "they stay"} as advice in the AI coach card.",
+                        "${if (rejected == 1) "it stays" else "they stay"} as advice in $adviceWhere.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
