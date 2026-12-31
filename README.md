@@ -13,7 +13,7 @@ A powerlifting training log and coach for Android, built with Kotlin, Jetpack Co
 - **Reviews**: rule-based reviews of the weekly plan (with an "Apply changes" checklist and Undo), of each workout including your notes, and of a single lift mid-workout. Unfinished work counts as progress until you finish.
 - **Optional AI summary**: written by Gemini Nano on the phone itself through ML Kit GenAI. Nothing leaves the device. Each finished workout keeps its AI take, shown in History, with a Rewrite button.
 - **Exercise swaps**: similar exercises for each one in the plan, filtered by the equipment you have.
-- **Tools**: rest timer, plate calculator (bar and plate-loaded machines), and CSV export.
+- **Tools**: rest timer (a −30/+30 during rest becomes that exercise's rest time on every day it's in), plate calculator (bar and plate-loaded machines), and CSV export.
 - **Self-updating**: checks this repo's latest GitHub Release. `publish.sh` builds and signs the APK locally, then uploads it.
 
 ## Build

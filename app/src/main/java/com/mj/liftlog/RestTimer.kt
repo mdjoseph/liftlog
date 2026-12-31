@@ -24,28 +24,48 @@ object RestTimer {
     var total by mutableIntStateOf(0)
         private set
 
+    /** The lift whose set started the timer: a −30/+30 becomes its rest time from then on. */
+    data class Owner(val entryId: Long, val exerciseId: Long, val name: String)
+    var owner: Owner? = null
+        private set
+    /** The rest just saved for [owner] after an adjustment, for the bar to confirm; null if untouched. */
+    var saved by mutableIntStateOf(0)
+        private set
+
     private val handler = Handler(Looper.getMainLooper())
     private var alert: Runnable? = null
 
-    fun start(ctx: Context, seconds: Int) {
+    fun start(ctx: Context, seconds: Int, owner: Owner? = null) {
         if (seconds <= 0) return
+        this.owner = owner
+        saved = 0
         total = seconds
         endAt = SystemClock.elapsedRealtime() + seconds * 1000L
         schedule(ctx)
     }
 
-    fun add(ctx: Context, seconds: Int) {
-        if (endAt == 0L) return
+    /** Changes the running rest by [seconds]; returns the new full rest length. */
+    fun add(ctx: Context, seconds: Int): Int {
+        if (endAt == 0L) return total
         val now = SystemClock.elapsedRealtime()
         endAt = maxOf(now + 1000, endAt + seconds * 1000L)
-        total = maxOf(1, total + seconds)
+        total = (total + seconds).coerceIn(MIN_REST, MAX_REST)
         schedule(ctx)
+        return total
     }
+
+    fun markSaved(seconds: Int) {
+        saved = seconds
+    }
+
+    const val MIN_REST = 30
+    const val MAX_REST = 600
 
     fun cancel() {
         alert?.let(handler::removeCallbacks)
         alert = null
         endAt = 0L
+        saved = 0
     }
 
     private fun schedule(ctx: Context) {

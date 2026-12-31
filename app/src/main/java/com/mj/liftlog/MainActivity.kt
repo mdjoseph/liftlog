@@ -256,7 +256,7 @@ fun App(store: Store) {
         },
         bottomBar = {
             Column {
-                RestTimerBar()
+                RestTimerBar(store)
                 NavigationBar {
                     tabs.forEach { (r, label, icon) ->
                         NavigationBarItem(
@@ -313,7 +313,7 @@ fun App(store: Store) {
 }
 
 @Composable
-fun RestTimerBar() {
+fun RestTimerBar(store: Store) {
     val ctx = LocalContext.current
     val end = RestTimer.endAt
     if (end == 0L) return
@@ -336,14 +336,31 @@ fun RestTimerBar() {
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { RestTimer.add(ctx, -30) }) { Text("−30") }
-                TextButton(onClick = { RestTimer.add(ctx, 30) }) { Text("+30") }
+                // Adjusting the rest makes it that lift's rest from now on, on every day it's in.
+                fun adjust(by: Int) {
+                    val secs = RestTimer.add(ctx, by)
+                    RestTimer.owner?.let { o ->
+                        store.db.setExerciseRest(o.exerciseId, secs)
+                        RestTimer.markSaved(secs)
+                        store.changed()
+                    }
+                }
+                TextButton(onClick = { adjust(-30) }) { Text("−30") }
+                TextButton(onClick = { adjust(30) }) { Text("+30") }
                 TextButton(onClick = { RestTimer.cancel() }) { Text("Skip") }
             }
             LinearProgressIndicator(
                 progress = { (leftMs / total).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth(),
             )
+            val saved = RestTimer.saved
+            RestTimer.owner?.takeIf { saved > 0 }?.let { o ->
+                Text(
+                    "${o.name} rest is now ${Fmt.clock(saved.toLong())} on every day it's in.",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
     }
 }

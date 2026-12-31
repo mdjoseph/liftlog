@@ -755,7 +755,10 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                         onClick = {
                             if (confirmed != null || !canLog) return@Button
                             val id = db.addSet(entry.id, w!!, unit, r!!, rpe, warmup, setNote)
-                            if (!warmup && Prefs.autoTimer) RestTimer.start(ctx, target?.rest ?: Prefs.restSeconds)
+                            if (!warmup && Prefs.autoTimer) {
+                                RestTimer.start(ctx, target?.rest ?: Prefs.restSeconds,
+                                    RestTimer.Owner(entry.id, entry.exerciseId, entry.exerciseName))
+                            }
                             justLogged = id to if (warmup) "Warm-up logged" else "Set ${workingDone + 1} logged"
                             view.performHapticFeedback(
                                 if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY

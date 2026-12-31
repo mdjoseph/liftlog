@@ -789,6 +789,26 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
         )
     }
 
+    /**
+     * Makes [seconds] this exercise's rest from now on: in the plan on every day it's in, and in
+     * any workout still in progress that has it (so the next set's timer uses it too).
+     */
+    fun setExerciseRest(exerciseId: Long, seconds: Int) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            exec("UPDATE plan_item SET rest=? WHERE exercise_id=?", seconds, exerciseId)
+            exec(
+                """UPDATE entry SET target_rest=? WHERE exercise_id=? AND target_sets IS NOT NULL
+                   AND workout_id IN (SELECT id FROM workout WHERE finished_at IS NULL)""",
+                seconds, exerciseId,
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun addEntry(workoutId: Long, exerciseId: Long, target: Target? = null): Long {
         val pos = query("SELECT COALESCE(MAX(position), -1) + 1 FROM entry WHERE workout_id=?", workoutId) {
             it.getInt(0)
