@@ -238,16 +238,36 @@ object Calc {
      * Heavier work sets (5 reps or fewer) end with a single around 85–90%. [extraEasy] doubles the
      * first light set, for a joint that hurt early last time. Empty for other kinds of loading.
      */
+    /** Lifts that get a suggested warm-up: barbell and plate-machine lifts, and the big dumbbell lifts. */
+    fun getsWarmup(kind: Kind, name: String): Boolean =
+        kind == Kind.BARBELL || kind.plateLoaded || (kind == Kind.DUMBBELL && DB_COMPOUND.containsMatchIn(name))
+
+    private val DB_COMPOUND = Regex(
+        "press|row|rdl|romanian|deadlift|squat|lunge|split|step.?up|thruster|clean|snatch|swing",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun warmups(work: Double?, workReps: Int, kind: Kind, unit: String, bar: Double, plates: List<Double>, name: String, extraEasy: Boolean = false): List<WarmSet> {
-        if (work == null || work <= 0) return emptyList()
+        if (work == null || work <= 0 || !getsWarmup(kind, name)) return emptyList()
         val inc = if (unit == "kg") 2.5 else 5.0
+        if (kind == Kind.DUMBBELL) {
+            // Dumbbells: a light set to groove it, then one closer to the work weight if there's room.
+            val out = mutableListOf<WarmSet>()
+            var prev = 0.0
+            for ((pct, reps) in listOf(0.5 to 8, 0.75 to 3)) {
+                val w = roundTo(work * pct, inc)
+                if (w < prev + 2 * inc || w > work - 2 * inc) continue
+                out += WarmSet(w, reps, if (extraEasy && out.isEmpty()) 2 else 1)
+                prev = w
+            }
+            return out
+        }
         val pulled = Regex("\\bdeadlift", RegexOption.IGNORE_CASE).containsMatchIn(name) &&
             !Regex("romanian|rdl|stiff", RegexOption.IGNORE_CASE).containsMatchIn(name)
         val start = when {
             kind == Kind.BARBELL && pulled -> bar + 2 * (plates.maxOrNull() ?: if (unit == "kg") 20.0 else 45.0)
             kind == Kind.BARBELL -> bar
-            kind.plateLoaded -> 0.0
-            else -> return emptyList()
+            else -> 0.0
         }
         val steps = when {
             workReps <= 3 -> listOf(0.4 to 5, 0.6 to 3, 0.75 to 2, 0.85 to 1, 0.92 to 1)

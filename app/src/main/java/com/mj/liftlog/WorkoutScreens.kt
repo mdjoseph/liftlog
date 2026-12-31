@@ -565,10 +565,13 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
     val prior = last?.sets?.firstOrNull { !it.warmup }
     // The next set, adjusted from the effort of the last working set logged here.
     val next = remember(sets, target, unit, Prefs.useRir, deload) { Calc.nextSet(target, sets, kind, unit, Prefs.useRir, deload) }
-    // Suggested warm-up, one entry per set, toward the coach's weight (or last time's top set).
-    val warmPlan = remember(entry.id, suggestion, last, unit, Prefs.bar, Prefs.plates, lastPain) {
-        val work = suggestion?.weight
-            ?: last?.sets?.filter { !it.warmup }?.maxOfOrNull { Calc.convert(it.weight, it.unit, unit) }
+    // Suggested warm-up, one entry per set, toward the coach's weight (or last time's top set,
+    // or, for a lift with no history, the working weight typed in today).
+    val historyWork = suggestion?.weight
+        ?: last?.sets?.filter { !it.warmup }?.maxOfOrNull { Calc.convert(it.weight, it.unit, unit) }
+    val typedWork = WarmBase.typed[entry.id]
+    val warmPlan = remember(entry.id, historyWork, typedWork, suggestion, last, unit, Prefs.bar, Prefs.plates, lastPain) {
+        val work = historyWork ?: typedWork
         val workReps = suggestion?.reps ?: target?.repMin ?: last?.sets?.firstOrNull { !it.warmup }?.reps ?: 5
         Calc.warmups(work, workReps, kind, unit, Prefs.bar, Prefs.plates, entry.exerciseName,
             extraEasy = lastPain?.course == Notes.PainCourse.WARMED_OUT)
@@ -601,6 +604,16 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
         }
     }
     var warmup by remember(entry.id) { mutableStateOf(pendingWarm != null) }
+    // No history to aim at: the weight typed before any set is logged is today's working weight.
+    val canWarm = Calc.getsWarmup(kind, entry.exerciseName)
+    if (canWarm && historyWork == null) {
+        LaunchedEffect(weight, warmup, sets.isEmpty()) {
+            if (!warmup && sets.isEmpty()) {
+                val w = weight.toDoubleOrNull()
+                if (w == null || w <= 0) WarmBase.typed.remove(entry.id) else WarmBase.typed[entry.id] = w
+            }
+        }
+    }
     var setNote by remember(entry.id) { mutableStateOf("") }
     var feel by remember(entry.id) { mutableIntStateOf(entry.feel) }
     var note by remember(entry.id) { mutableStateOf(entry.note) }
@@ -658,8 +671,15 @@ fun ExerciseCard(store: Store, entry: Entry, startedAt: Long, deload: Boolean) {
                 if (lastPain != null) PainBox(lastPain)
                 if (target != null && suggestion != null) CoachBox(target, suggestion, unit)
                 if (last != null) LastTimeLine(last, unit)
+                if (warmPlan.isEmpty() && canWarm && historyWork == null && sets.isEmpty()) {
+                    Text(
+                        "Type today's working weight below and a suggested warm-up appears here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (warmPlan.isNotEmpty() && workingDone == 0) {
-                    WarmupRow(warmPlan, sets.count { it.warmup }, kind, unit, lastPain) { ws ->
+                    WarmupRow(warmPlan, sets.count { it.warmup }, kind, unit, lastPain, typed = historyWork == null) { ws ->
                         weight = shown(ws.weight)
                         reps = ws.reps.toString()
                         rpe = null
@@ -859,7 +879,7 @@ private fun blockStartSuggestion(entry: Entry, last: LastTime?, startedAt: Long,
 
 /** The suggested warm-up as tappable sets: done ones are ticked, tapping fills the inputs. */
 @Composable
-private fun WarmupRow(plan: List<Calc.WarmSet>, done: Int, kind: Kind, unit: String, pain: Notes.Pain?, onPick: (Calc.WarmSet) -> Unit) {
+private fun WarmupRow(plan: List<Calc.WarmSet>, done: Int, kind: Kind, unit: String, pain: Notes.Pain?, typed: Boolean = false, onPick: (Calc.WarmSet) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             "Suggested warm-up · ${plan.size} sets",
@@ -882,6 +902,7 @@ private fun WarmupRow(plan: List<Calc.WarmSet>, done: Int, kind: Kind, unit: Str
             }
         }
         Text(
+            (if (typed) "Built from the working weight you typed. " else "") +
             "Tap a set to fill it in. About a minute's rest between; reps drop as the weight climbs, " +
                 "so the work sets get your energy." +
                 (pain?.takeIf { it.course == Notes.PainCourse.WARMED_OUT }?.bodyPart?.let { " One extra light set for the $it." } ?: ""),
@@ -889,6 +910,11 @@ private fun WarmupRow(plan: List<Calc.WarmSet>, done: Int, kind: Kind, unit: Str
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** Working weights typed in for lifts with no history, so their warm-up survives leaving the screen. */
+object WarmBase {
+    val typed = androidx.compose.runtime.mutableStateMapOf<Long, Double>()
 }
 
 /** A heads-up about pain noted last session of this lift. */

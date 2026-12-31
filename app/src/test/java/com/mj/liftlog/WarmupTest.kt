@@ -29,9 +29,18 @@ class WarmupTest {
 
     @Test fun plateMachinesStartEmpty() = assertEquals(listOf("0x10", "90x5", "125x3"), w(180.0, 12, Kind.PLATES_TWO, "Leg Press"))
 
-    @Test fun noRampForDumbbellsOrUnknownWeight() {
-        assertTrue(w(80.0, 8, Kind.DUMBBELL).isEmpty())
+    @Test fun noRampForUnknownWeightOrSmallDumbbellLifts() {
         assertTrue(w(null, 5).isEmpty())
+        assertTrue(w(25.0, 12, Kind.DUMBBELL, "Lateral Raise").isEmpty())
+        assertTrue(w(30.0, 12, Kind.DUMBBELL, "Tricep Kickback").isEmpty())
+        assertTrue(w(100.0, 10, Kind.MACHINE, "Lat Pulldown").isEmpty())
+    }
+
+    @Test fun bigDumbbellLiftsGetTwoSets() {
+        assertEquals(listOf("35x8", "55x3"), w(70.0, 10, Kind.DUMBBELL, "Incline Dumbbell Press"))
+        assertEquals(listOf("40x8", "60x3"), w(80.0, 10, Kind.DUMBBELL, "Dumbbell RDL"))
+        // Light dumbbells: just the one light set.
+        assertEquals(listOf("15x8"), w(25.0, 10, Kind.DUMBBELL, "Dumbbell Row"))
     }
 
     @Test fun painThatFadedDoublesTheFirstLightSet() = assertEquals("45x8*2", w(405.0, 5, extra = true).first())
