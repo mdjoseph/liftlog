@@ -5,7 +5,7 @@ A powerlifting training log and coach for Android, built with Kotlin, Jetpack Co
 ## Features
 
 - **Logging**: weight, reps, RPE/RIR per set, warm-ups, a note on each set, overall notes and a rating for how each lift felt.
-- **Weekly plan**: a session for each training day, with sets × rep range, target effort and rest for each exercise.
+- **Weekly plan**: a session for each training day, with sets × rep range, target effort and rest for each exercise. A workout can repeat on several days, linked so an edit to one updates the others; an exercise in several workouts can be updated on all of them at once.
 - **Coach**: plans each lift's first set from your last session, then suggests every next set from the effort of the one before (same again, a bump, a drop, or a back-off weight after a heavy single). Training blocks ramp effort week by week, ending in a deload; starting one sets week 1's weights from your recent sessions, easing off for time away and recent fatigue.
 - **PRs and e1RM**: rep maxes, a trend chart, a PR log, and an estimated total.
 - **Warm-ups**: a lean ramp for barbell lifts and plate-loaded machines (deadlifts start at floor height), as tap-to-fill sets that line up one after another as you log them.

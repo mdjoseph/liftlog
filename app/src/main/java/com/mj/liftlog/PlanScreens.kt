@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +55,8 @@ import androidx.compose.ui.unit.dp
 /** The week at a glance: tap a day to edit it. */
 @Composable
 fun PlanScreen(store: Store, openReview: () -> Unit, openDay: (Int) -> Unit) {
-    val plan = remember(store.version) { store.db.planDays().associateBy { it.weekday } }
+    val all = remember(store.version) { store.db.planDays() }
+    val plan = remember(all) { all.associateBy { it.weekday } }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
@@ -101,6 +104,15 @@ fun PlanScreen(store: Store, openReview: () -> Unit, openDay: (Int) -> Unit) {
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = if (day != null) FontWeight.Bold else FontWeight.Normal,
                                 color = if (day != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        val linked = day?.let { d -> all.filter { it.link != null && it.link == d.link && it.id != d.id } }.orEmpty()
+                        if (linked.isNotEmpty()) {
+                            Text(
+                                "Same workout as " + linked.joinToString(", ") { WEEKDAYS[it.weekday - 1].take(3) },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(start = 96.dp),
                             )
                         }
                         if (day != null && day.items.isNotEmpty()) {
@@ -307,6 +319,8 @@ fun PlanDayEditor(store: Store, weekday: Int, onDone: () -> Unit) {
     var picking by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<PlanItem?>(null) }
     var confirmRest by remember { mutableStateOf(false) }
+    var askLink by remember { mutableStateOf<Int?>(null) }
+    var askUnlink by remember { mutableStateOf<PlanDay?>(null) }
 
     if (day == null) {
         Column(
@@ -324,6 +338,13 @@ fun PlanDayEditor(store: Store, weekday: Int, onDone: () -> Unit) {
     }
 
     var name by remember(day.id) { mutableStateOf(day.name) }
+    val allDays = remember(store.version) { db.planDays() }
+    val linked = remember(allDays, day) { db.linkedDays(day, allDays) }
+    /** Edits to this day also go to the days it's linked with. */
+    fun changed() {
+        db.syncLinkedDays(day.id)
+        store.changed()
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
@@ -341,6 +362,27 @@ fun PlanDayEditor(store: Store, weekday: Int, onDone: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+        item(key = "link") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Same workout on", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (1..7).filter { it != weekday }.forEach { wd ->
+                        val other = linked.firstOrNull { it.weekday == wd }
+                        FilterChip(
+                            selected = other != null,
+                            onClick = { if (other != null) askUnlink = other else askLink = wd },
+                            label = { Text(WEEKDAYS[wd - 1].take(3)) },
+                        )
+                    }
+                }
+                Text(
+                    if (linked.isEmpty()) "Repeat this workout on other days. Edits here then update them too."
+                    else "Changes here also update " + linked.joinToString(", ") { WEEKDAYS[it.weekday - 1] } + ".",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (linked.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
         itemsIndexed(day.items, key = { _, it -> it.id }) { i, item ->
             Card(onClick = { editing = item }, modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -352,10 +394,10 @@ fun PlanDayEditor(store: Store, weekday: Int, onDone: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = { db.movePlanItem(day, i, -1); store.changed() }, enabled = i > 0) {
+                    IconButton(onClick = { db.movePlanItem(day, i, -1); changed() }, enabled = i > 0) {
                         Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
                     }
-                    IconButton(onClick = { db.movePlanItem(day, i, 1); store.changed() }, enabled = i < day.items.lastIndex) {
+                    IconButton(onClick = { db.movePlanItem(day, i, 1); changed() }, enabled = i < day.items.lastIndex) {
                         Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
                     }
                 }
@@ -381,33 +423,83 @@ fun PlanDayEditor(store: Store, weekday: Int, onDone: () -> Unit) {
             val id = db.addExercise(picked)
             db.addPlanItem(day.id, id, defaultTarget(db.exercises().firstOrNull { it.id == id }?.kind ?: Kind.BARBELL))
             picking = false
-            store.changed()
+            changed()
         }
     }
     editing?.let { item ->
+        // Other workouts (not linked to this one) that also have this exercise.
+        val linkedIds = linked.map { it.id }.toSet()
+        val elsewhere = allDays
+            .filter { it.id != day.id && it.id !in linkedIds && it.items.any { i -> i.exerciseId == item.exerciseId } }
+            .distinctBy { it.link ?: -it.id }
         PlanItemDialog(
             item,
             others = day.items.filter { it.id != item.id }.map { it.exerciseName },
             allExercises = { db.exercises() },
-            onSave = { t, kind, swapTo ->
+            elsewhere = elsewhere.map { it.id to "${WEEKDAYS[it.weekday - 1]} (${it.name})" },
+            onSave = { t, kind, swapTo, alsoDays ->
                 db.updatePlanItem(item.id, t)
+                db.updateExerciseOnDays(item.exerciseId, t, alsoDays)
                 if (swapTo != null && !swapTo.equals(item.exerciseName, ignoreCase = true)) {
                     db.swapPlanItem(item.id, swapTo, kind)
+                    db.swapExerciseOnDays(item.exerciseId, swapTo, kind, alsoDays)
                     db.exerciseIdByName(swapTo)?.let { db.setExerciseKind(it, kind) }
                 } else {
                     db.setExerciseKind(item.exerciseId, kind)
                 }
                 editing = null
-                store.changed()
+                changed()
             },
-            onRemove = { db.deletePlanItem(item.id); editing = null; store.changed() },
+            onRemove = { db.deletePlanItem(item.id); editing = null; changed() },
             onDismiss = { editing = null },
+        )
+    }
+    askLink?.let { wd ->
+        val there = allDays.firstOrNull { it.weekday == wd }
+        val dayName = WEEKDAYS[wd - 1]
+        if (there == null) {
+            // A rest day: nothing to lose, so just do it.
+            LaunchedEffect(wd) {
+                db.linkDayTo(day, wd)
+                askLink = null
+                store.changed()
+            }
+        } else {
+            ConfirmDialog(
+                "Replace $dayName's ${there.name}?",
+                "$dayName becomes ${day.name}, with the same ${day.items.size} exercises, and stays in step with " +
+                    "${WEEKDAYS[weekday - 1]}. Past $dayName workouts stay in History.",
+                "Replace",
+                onConfirm = { db.linkDayTo(day, wd); askLink = null; store.changed() },
+                onDismiss = { askLink = null },
+            )
+        }
+    }
+    askUnlink?.let { other ->
+        val dayName = WEEKDAYS[other.weekday - 1]
+        AlertDialog(
+            onDismissRequest = { askUnlink = null },
+            title = { Text("$dayName: ${other.name}") },
+            text = { Text("Keep $dayName as its own copy (later edits stay separate), or make it a rest day?") },
+            confirmButton = {
+                TextButton(onClick = { db.unlinkDay(other.id); askUnlink = null; store.changed() }) { Text("Keep separate copy") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { db.deletePlanDay(other.id); askUnlink = null; store.changed() }) {
+                        Text("Rest day", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { askUnlink = null }) { Text("Cancel") }
+                }
+            },
         )
     }
     if (confirmRest) {
         ConfirmDialog(
             "Make it a rest day?",
-            "${day.name} and its ${day.items.size} exercises come off ${WEEKDAYS[weekday - 1]}. Past workouts stay in History.",
+            "${day.name} and its ${day.items.size} exercises come off ${WEEKDAYS[weekday - 1]}." +
+                (if (linked.isNotEmpty()) " " + linked.joinToString(", ") { WEEKDAYS[it.weekday - 1] } + " keep it." else "") +
+                " Past workouts stay in History.",
             "Make rest day",
             onConfirm = { db.deletePlanDay(day.id); store.changed(); onDone() },
             onDismiss = { confirmRest = false },
@@ -420,7 +512,8 @@ private fun PlanItemDialog(
     item: PlanItem,
     others: List<String>,
     allExercises: () -> List<Exercise>,
-    onSave: (Target, Kind, String?) -> Unit,
+    elsewhere: List<Pair<Long, String>>,
+    onSave: (Target, Kind, String?, Set<Long>) -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -433,6 +526,7 @@ private fun PlanItemDialog(
     var rir by remember { mutableStateOf(t.rir) }
     var rest by remember { mutableStateOf(t.rest) }
     var kind by remember { mutableStateOf(item.kind) }
+    var alsoDays by remember { mutableStateOf(elsewhere.map { it.first }.toSet()) }
     val s = sets.toIntOrNull()
     val lo = min.toIntOrNull()
     val hi = max.toIntOrNull()
@@ -497,10 +591,28 @@ private fun PlanItemDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (elsewhere.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text("Also update ${item.exerciseName} on", style = MaterialTheme.typography.labelLarge)
+                    elsewhere.forEach { (id, label) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = id in alsoDays,
+                                onCheckedChange = { alsoDays = if (it) alsoDays + id else alsoDays - id },
+                            )
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Text(
+                        "Sets, reps, effort, rest and any swap. Equipment is always shared.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(enabled = valid, onClick = { onSave(Target(s!!, lo!!, hi!!, rir, rest), kind, swapTo) }) {
+            TextButton(enabled = valid, onClick = { onSave(Target(s!!, lo!!, hi!!, rir, rest), kind, swapTo, alsoDays) }) {
                 Text(if (swapTo != null) "Save & swap" else "Save")
             }
         },

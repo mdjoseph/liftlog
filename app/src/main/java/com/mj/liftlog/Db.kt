@@ -40,8 +40,11 @@ data class PlanItem(
     val target: Target,
 )
 
-/** A weekly-plan session. weekday is 1 (Monday) to 7 (Sunday). */
-data class PlanDay(val id: Long, val weekday: Int, val name: String, val items: List<PlanItem>)
+/**
+ * A weekly-plan session. weekday is 1 (Monday) to 7 (Sunday). Days sharing a non-null [link]
+ * are the same workout on several days: an edit to one is copied to the others.
+ */
+data class PlanDay(val id: Long, val weekday: Int, val name: String, val items: List<PlanItem>, val link: Long? = null)
 
 data class Workout(
     val id: Long,
@@ -178,7 +181,7 @@ private fun readSet(c: Cursor, o: Int = 0) = LiftSet(
     note = c.getString(o + 8) ?: "",
 )
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db", null, 6) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db", null, 7) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
@@ -231,6 +234,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
         upgradeTo3(db)
         upgradeTo4(db)
         upgradeTo6(db)
+        upgradeTo7(db)
+    }
+
+    /** Version 7: plan days with the same link number are one workout repeated on several days. */
+    private fun upgradeTo7(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE plan_day ADD COLUMN link INTEGER")
     }
 
     /** Version 6: the AI coach's take on each finished workout, kept so History can show it later. */
@@ -251,6 +260,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
         if (oldVersion < 4) upgradeTo4(db)
         if (oldVersion < 5) db.execSQL("ALTER TABLE lift_set ADD COLUMN note TEXT NOT NULL DEFAULT ''")
         if (oldVersion < 6) upgradeTo6(db)
+        if (oldVersion < 7) upgradeTo7(db)
     }
 
     /** Version 4: each workout remembers its training-block week and whether it was a deload. */
@@ -464,8 +474,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                 ),
             )
         }.groupBy { it.dayId }
-        return query("SELECT id, weekday, name FROM plan_day ORDER BY weekday") {
-            PlanDay(it.getLong(0), it.getInt(1), it.getString(2), items[it.getLong(0)].orEmpty())
+        return query("SELECT id, weekday, name, link FROM plan_day ORDER BY weekday") {
+            PlanDay(
+                it.getLong(0), it.getInt(1), it.getString(2), items[it.getLong(0)].orEmpty(),
+                if (it.isNull(3)) null else it.getLong(3),
+            )
         }
     }
 
@@ -477,9 +490,108 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
             put("name", name)
         })
 
-    fun renamePlanDay(id: Long, name: String) = exec("UPDATE plan_day SET name=? WHERE id=?", name, id)
+    /** Renames a day, and every day linked to it. */
+    fun renamePlanDay(id: Long, name: String) = exec(
+        "UPDATE plan_day SET name=? WHERE id=? OR link=(SELECT link FROM plan_day WHERE id=?)", name, id, id,
+    )
 
-    fun deletePlanDay(id: Long) = exec("DELETE FROM plan_day WHERE id=?", id)
+    fun deletePlanDay(id: Long) {
+        val link = planDays().firstOrNull { it.id == id }?.link
+        exec("DELETE FROM plan_day WHERE id=?", id)
+        if (link != null) dropLonelyLink(link)
+    }
+
+    // ---- linked days: one workout on several days ----
+
+    /** The other days that are the same workout as [day]. */
+    fun linkedDays(day: PlanDay, all: List<PlanDay> = planDays()): List<PlanDay> =
+        if (day.link == null) emptyList() else all.filter { it.link == day.link && it.id != day.id }
+
+    /** Copies [dayId]'s name and exercises onto every day linked to it. Call after any edit to a day. */
+    fun syncLinkedDays(dayId: Long) {
+        val all = planDays()
+        val day = all.firstOrNull { it.id == dayId } ?: return
+        val others = linkedDays(day, all)
+        if (others.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (o in others) copyDayInto(day, o.id)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun copyDayInto(from: PlanDay, toId: Long) {
+        exec("DELETE FROM plan_item WHERE day_id=?", toId)
+        exec("UPDATE plan_day SET name=? WHERE id=?", from.name, toId)
+        from.items.forEachIndexed { pos, i ->
+            writableDatabase.insert("plan_item", null, planItemValues(i.target).apply {
+                put("day_id", toId)
+                put("exercise_id", i.exerciseId)
+                put("position", pos)
+            })
+        }
+    }
+
+    /**
+     * Puts [source]'s workout on [weekday] too, linked so later edits apply to both. A workout
+     * already on that weekday is replaced (its past sessions stay in History).
+     */
+    fun linkDayTo(source: PlanDay, weekday: Int) {
+        if (weekday == source.weekday) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val link = source.link ?: source.id
+            exec("UPDATE plan_day SET link=? WHERE id=?", link, source.id)
+            val existing = planDays().firstOrNull { it.weekday == weekday }
+            val oldLink = existing?.link
+            val targetId = existing?.id ?: createPlanDay(weekday, source.name)
+            exec("UPDATE plan_day SET link=? WHERE id=?", link, targetId)
+            copyDayInto(source, targetId)
+            if (oldLink != null && oldLink != link) dropLonelyLink(oldLink)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Makes [dayId] its own workout again, keeping its current exercises. */
+    fun unlinkDay(dayId: Long) {
+        val link = planDays().firstOrNull { it.id == dayId }?.link ?: return
+        exec("UPDATE plan_day SET link=NULL WHERE id=?", dayId)
+        dropLonelyLink(link)
+    }
+
+    /** A link left on just one day means nothing: clear it. */
+    private fun dropLonelyLink(link: Long) {
+        val n = query("SELECT COUNT(*) FROM plan_day WHERE link=?", link) { it.getInt(0) }.first()
+        if (n < 2) exec("UPDATE plan_day SET link=NULL WHERE link=?", link)
+    }
+
+    /** Sets this exercise's targets on the other days in [dayIds] (and their linked days). */
+    fun updateExerciseOnDays(exerciseId: Long, t: Target, dayIds: Collection<Long>) {
+        if (dayIds.isEmpty()) return
+        dayIds.forEach { d ->
+            exec(
+                "UPDATE plan_item SET sets=?, rep_min=?, rep_max=?, rir=?, rest=? WHERE exercise_id=? AND day_id=?",
+                t.sets, t.repMin, t.repMax, t.rir, t.rest, exerciseId, d,
+            )
+            syncLinkedDays(d)
+        }
+    }
+
+    /** Swaps [oldExerciseId] for [name] on the other days in [dayIds] (and their linked days). */
+    fun swapExerciseOnDays(oldExerciseId: Long, name: String, kind: Kind, dayIds: Collection<Long>) {
+        if (dayIds.isEmpty()) return
+        val newId = exerciseFor(name.trim(), kind)
+        dayIds.forEach { d ->
+            exec("UPDATE plan_item SET exercise_id=? WHERE exercise_id=? AND day_id=?", newId, oldExerciseId, d)
+            syncLinkedDays(d)
+        }
+    }
 
     fun addPlanItem(dayId: Long, exerciseId: Long, target: Target): Long {
         val pos = query("SELECT COALESCE(MAX(position), -1) + 1 FROM plan_item WHERE day_id=?", dayId) {
@@ -523,11 +635,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                         val day = days.firstOrNull { it.weekday == c.weekday } ?: continue
                         if (day.items.any { it.exerciseName.equals(c.exercise, true) }) continue
                         addPlanItem(day.id, exerciseFor(c.exercise, c.kind), c.target)
+                        syncLinkedDays(day.id)
                     }
                     is PlanChanges.Edit -> {
                         val item = days.firstOrNull { it.weekday == c.weekday }?.items
                             ?.firstOrNull { it.exerciseName.equals(c.exercise, true) } ?: continue
                         updatePlanItem(item.id, c.applyTo(item.target))
+                        syncLinkedDays(item.dayId)
                     }
                     is PlanChanges.Swap -> {
                         val newId = exerciseFor(c.new, c.kind)
@@ -535,6 +649,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "liftlog.db",
                             .filter { it.exerciseName.equals(c.old, true) }
                         if (hits.isEmpty()) continue
                         hits.forEach { exec("UPDATE plan_item SET exercise_id=? WHERE id=?", newId, it.id) }
+                        hits.map { it.dayId }.distinct().forEach { syncLinkedDays(it) }
                     }
                 }
                 applied++
